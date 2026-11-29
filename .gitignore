@@ -1,0 +1,23 @@
+# Nix build outputs
+/result
+/result-*
+
+# Generated boot artifacts
+*.itb
+*.dtb
+*.dtbo
+*.cpio
+*.cpio.gz
+Image
+Image.gz
+
+# Build diagnostics
+*.log
+kernel-config.diff
+
+# Local development
+.direnv/
+__pycache__/
+*.swp
+*~
+

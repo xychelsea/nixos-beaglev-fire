@@ -1,0 +1,65 @@
+/dts-v1/;
+
+/ {
+    description = "BeagleV Fire Nix-built test initramfs";
+    #address-cells = <1>;
+
+    images {
+        kernel {
+            description = "Microchip Linux 6.12.48";
+            data = /incbin/("Image.gz");
+            type = "kernel";
+            arch = "riscv";
+            os = "linux";
+            compression = "gzip";
+            load = <0x80200000>;
+            entry = <0x80200000>;
+
+            hash-1 {
+                algo = "sha256";
+            };
+        };
+
+        base_fdt {
+            description = "BeagleV Fire vendor base DTB";
+            data = /incbin/("mpfs-beaglev-fire.dtb");
+            type = "flat_dt";
+            arch = "riscv";
+            compression = "none";
+            load = <0x8a000000>;
+
+            hash-1 {
+                algo = "sha256";
+            };
+        };
+
+        initrd {
+            description = "Nix-built RISC-V BusyBox initramfs";
+            data = /incbin/("initrd-test.cpio.gz");
+            type = "ramdisk";
+            arch = "riscv";
+            os = "linux";
+            compression = "none";
+
+            hash-1 {
+                algo = "sha256";
+            };
+        };
+    };
+
+    configurations {
+        default = "kernel_dtb";
+
+        kernel_dtb {
+            description = "Linux, DTB and Nix-built initramfs";
+            kernel = "kernel";
+            fdt = "base_fdt";
+            ramdisk = "initrd";
+        };
+
+        base_dtb {
+            description = "Base BeagleV Fire device tree";
+            fdt = "base_fdt";
+        };
+    };
+};

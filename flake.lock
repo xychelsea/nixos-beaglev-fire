@@ -1,0 +1,60 @@
+{
+  "nodes": {
+    "beagle-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1785017220,
+        "narHash": "sha256-0Y7k/miuXZ+Fndv1HdfOBl9t4v1SsIS8ooBucmkqoGU=",
+        "owner": "beagleboard",
+        "repo": "BeagleV-Fire-ubuntu",
+        "rev": "c915193427023abcaea5a87648b9d1c6cdc66c0f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "beagleboard",
+        "repo": "BeagleV-Fire-ubuntu",
+        "rev": "c915193427023abcaea5a87648b9d1c6cdc66c0f",
+        "type": "github"
+      }
+    },
+    "linux-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1761662460,
+        "narHash": "sha256-Qggq2J7OG4wphc7quJqALFBb6SYjCcbZgKnqIdr7dSI=",
+        "owner": "linux4microchip",
+        "repo": "linux",
+        "rev": "55905f25281084ccdd0de69b7ca74537ff698124",
+        "type": "github"
+      },
+      "original": {
+        "owner": "linux4microchip",
+        "repo": "linux",
+        "rev": "55905f25281084ccdd0de69b7ca74537ff698124",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1795866654,
+        "narHash": "sha256-MtOKk3RuzfYY5WV9bhDbo2T0AtAnJYn7jMwoTmm6zig=",
+        "rev": "89db5ee865dba0736efc680a51a726e7fb4152d7",
+        "type": "tarball",
+        "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1132004.89db5ee865db/nixexprs.tar.zst"
+      },
+      "original": {
+        "id": "nixpkgs",
+        "type": "indirect"
+      }
+    },
+    "root": {
+      "inputs": {
+        "beagle-src": "beagle-src",
+        "linux-src": "linux-src",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
