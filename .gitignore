@@ -16,6 +16,8 @@ Image.gz
 kernel-config.diff
 
 # Local development
+/artifacts/
+/local/
 .direnv/
 __pycache__/
 *.swp

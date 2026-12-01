@@ -60,6 +60,33 @@ pkgs.buildLinux {
     SECCOMP = yes;
     SECCOMP_FILTER = yes;
 
+    # NixOS's default LSM stack and systemd sandboxing.
+    SECURITY = yes;
+    SECURITY_YAMA = yes;
+    SECURITY_LANDLOCK = yes;
+    BPF_JIT = yes;
+    PERF_EVENTS = yes;
+    KPROBES = yes;
+    KPROBE_EVENTS = yes;
+    BPF_EVENTS = yes;
+    BPF_LSM = yes;
+    AUDIT = yes;
+
+    # Reference-system nftables firewall (IPv4 and IPv6).
+    NETFILTER = yes;
+    NETFILTER_ADVANCED = yes;
+    NF_CONNTRACK = module;
+    NF_TABLES = module;
+    NF_TABLES_INET = yes;
+    NFT_CT = module;
+    NFT_FIB_IPV4 = module;
+    NFT_FIB_IPV6 = module;
+    NFT_FIB_INET = module;
+    NFT_LOG = module;
+    NF_LOG_SYSLOG = module;
+    NFT_LIMIT = module;
+    NFT_REJECT = module;
+
     # Initial ramdisk
     BLK_DEV_INITRD = yes;
     RD_GZIP = yes;
@@ -76,6 +103,7 @@ pkgs.buildLinux {
     MMC_SDHCI_CADENCE = lib.mkForce yes;
 
     # Filesystems
+    EXT2_FS = module;
     EXT4_FS = lib.mkForce yes;
     OVERLAY_FS = module;
     SQUASHFS = module;

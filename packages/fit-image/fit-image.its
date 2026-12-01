@@ -1,0 +1,45 @@
+/dts-v1/;
+/ {
+    description = "BeagleV Fire NixOS";
+    #address-cells = <1>;
+    images {
+        kernel {
+            description = "Microchip Linux";
+            data = /incbin/("Image.gz");
+            type = "kernel";
+            arch = "riscv";
+            os = "linux";
+            compression = "gzip";
+            load = <0x80200000>;
+            entry = <0x80200000>;
+            hash-1 { algo = "sha256"; };
+        };
+        base_fdt {
+            description = "NixOS processed BeagleV Fire DTB";
+            data = /incbin/("board.dtb");
+            type = "flat_dt";
+            arch = "riscv";
+            compression = "none";
+            load = <0x8a000000>;
+            hash-1 { algo = "sha256"; };
+        };
+        initrd {
+            description = "NixOS systemd initrd";
+            data = /incbin/("initrd");
+            type = "ramdisk";
+            arch = "riscv";
+            os = "linux";
+            compression = "none";
+            hash-1 { algo = "sha256"; };
+        };
+    };
+    configurations {
+        default = "kernel_dtb";
+        kernel_dtb {
+            kernel = "kernel";
+            fdt = "base_fdt";
+            ramdisk = "initrd";
+        };
+        base_dtb { fdt = "base_fdt"; };
+    };
+};

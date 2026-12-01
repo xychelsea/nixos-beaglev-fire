@@ -44,7 +44,24 @@
         inherit pkgs crossPkgs kernel;
       };
 
+      boardModule = import ./modules { inherit linux-src beagle-src; };
+
+      reference = cross: nixpkgs.lib.nixosSystem {
+        modules = [ boardModule ./configurations/minimal.nix ]
+          ++ nixpkgs.lib.optional cross { nixpkgs.buildPlatform = system; };
+      };
+
     in {
+      nixosModules = {
+        default = boardModule;
+        beaglev-fire = boardModule;
+      };
+
+      nixosConfigurations = {
+        beaglev-fire = reference false;
+        beaglev-fire-cross = reference true;
+      };
+
       packages.${system} = {
         inherit kernel;
 
@@ -56,6 +73,13 @@
 
         boot-test = bootTest.fit;
         initramfs-test = bootTest.initramfs;
+        fit-image = self.nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage;
+      };
+
+      checks.${system} = import ./tests {
+        inherit pkgs kernel;
+        native = self.nixosConfigurations.beaglev-fire;
+        cross = self.nixosConfigurations.beaglev-fire-cross;
       };
 
       devShells.${system}.default = pkgs.mkShell {
@@ -68,6 +92,10 @@
           file
           binutils
           jq
+          python3
+          e2fsprogs
+          dosfstools
+          nixos-install-tools
         ];
       };
     };
