@@ -29,6 +29,11 @@ class MemoryLayoutTests(unittest.TestCase):
     def test_disjoint_regions_and_hex_values(self):
         self.assertEqual(len(layout_tool.check(self.manifest, self.layout)), 4)
 
+    def test_non_integer_addresses_are_rejected(self):
+        for value in (True, False, 32768.5, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                layout_tool.check(self.manifest, {**self.layout, "fitAddress": value})
+
     def test_kernel_bss_overlap(self):
         self.layout["fitAddress"] = "0x3000"
         with self.assertRaisesRegex(ValueError, "overlaps"):

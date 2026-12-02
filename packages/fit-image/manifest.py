@@ -35,8 +35,7 @@ def properties(blob):
             raise ValueError(f"Unknown FDT token {token}")
 
 
-def main():
-    directory, system, release, kernel, args = sys.argv[1:]
+def make_manifest(directory, system, release, kernel, args):
     directory = Path(directory)
     fit = directory / "beaglev_fire-nixos.itb"
     blob = fit.read_bytes()
@@ -68,7 +67,8 @@ def main():
     manifest = {"system": system, "kernelRelease": release, "bootargs": args,
                 "components": components, "files": files}
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
 
 
 if __name__ == "__main__":
-    main()
+    make_manifest(*sys.argv[1:])

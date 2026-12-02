@@ -11,8 +11,8 @@ from pathlib import Path
 
 
 def number(value):
-    if isinstance(value, bool):
-        raise ValueError("Boolean is not an address or size")
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError("Addresses and sizes must be integers or integer strings")
     return int(value, 0) if isinstance(value, str) else int(value)
 
 

@@ -1,0 +1,9 @@
+{
+  "ram": [{"start": "0x80000000", "size": "0x20000000"}],
+  "reserved": [{"name": "test SBI reservation", "start": "0x80000000", "size": "0x200000"}],
+  "fitAddress": "0x8b000000",
+  "scriptAddress": "0x8a100000",
+  "fdtWorkspaceBytes": "0x10000",
+  "bootstrapAddress": "0x8e000000",
+  "bootstrapReclaimableReservedNames": []
+}

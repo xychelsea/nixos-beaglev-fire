@@ -2,7 +2,9 @@
 # --argstr module /absolute/path/to/deployment.nix system (or fit-image).
 { repo, module }:
 let
-  flake = builtins.getFlake repo;
+  # An explicit Git URL excludes ignored backups and local credentials. A plain
+  # absolute path passed to getFlake can snapshot the entire working directory.
+  flake = builtins.getFlake ("git+file://" + repo);
   deployment = flake.nixosConfigurations.beaglev-fire-cross.extendModules {
     modules = [ (builtins.toPath module) ];
   };
@@ -10,4 +12,5 @@ in {
   system = deployment.config.system.build.toplevel;
   initrd = deployment.config.system.build.initialRamdisk;
   fit-image = deployment.config.system.build.fitImage;
+  bootloader = deployment.config.system.build.beaglevFireBootloader;
 }

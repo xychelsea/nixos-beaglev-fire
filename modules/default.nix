@@ -18,6 +18,8 @@ let
 
 in
 {
+  imports = [ ./bootloader.nix ];
+
   nixpkgs.hostPlatform = lib.mkDefault "riscv64-linux";
 
   boot = {
