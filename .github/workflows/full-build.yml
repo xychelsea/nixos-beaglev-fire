@@ -1,0 +1,64 @@
+name: Full cross build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@d698718aa798980d17dd749f03beae0b51183399 # v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = false
+            extra-system-features = big-parallel
+            max-jobs = 1
+            cores = 4
+      - name: Record build inputs and runner capacity
+        run: |
+          mkdir -p artifacts/ci
+          git rev-parse HEAD > artifacts/ci/revision.txt
+          sha256sum flake.lock > artifacts/ci/lock.sha256
+          nix --version > artifacts/ci/nix-version.txt
+          df -h > artifacts/ci/disk-before.txt
+          free -h > artifacts/ci/memory-before.txt
+      - name: Run all checks, including kernel and BTF validation
+        run: nix flake check -L 2>&1 | tee artifacts/ci/full-checks.log
+      - name: Build the reference system and diagnostic image
+        run: |
+          nix build -L \
+            .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel \
+            .#fit-image .#boot-test -o result-ci 2>&1 | tee artifacts/ci/build.log
+          cp result-ci-1/manifest.json artifacts/ci/manifest.json
+          cp result-ci-1/fit-info.txt artifacts/ci/fit-info.txt
+          readlink -f result-ci result-ci-1 result-ci-2 > artifacts/ci/outputs.txt
+      - name: Test the separate downstream flake
+        run: nix develop --command bash tests/check-downstream.sh 2>&1 | tee artifacts/ci/downstream.log
+      - name: Test generation management on a disposable FAT image
+        run: |
+          sudo -n true
+          nix develop --command python3 tests/run-fat-lifecycle.py 2>&1 | tee artifacts/ci/fat-test.log
+      - name: Save build evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: full-build-evidence
+          path: artifacts/ci/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -6,15 +6,9 @@
 { config, pkgs, lib, ... }:
 
 let
-  patchedSource = import ../source.nix {
-    pkgs = pkgs.buildPackages;
-    inherit linux-src beagle-src;
-  };
-
-  kernel = import ../kernel.nix {
-    inherit pkgs;
-    src = patchedSource;
-  };
+  boardPackages = pkgs.beaglevFire or (import ../packages {
+    inherit pkgs linux-src beagle-src;
+  });
 
 in
 {
@@ -23,7 +17,7 @@ in
   nixpkgs.hostPlatform = lib.mkDefault "riscv64-linux";
 
   boot = {
-    kernelPackages = pkgs.linuxPackagesFor kernel;
+    kernelPackages = lib.mkDefault boardPackages.kernelPackages;
 
     kernelParams = [
       "console=ttyS0,115200"

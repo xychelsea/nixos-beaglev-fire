@@ -69,8 +69,26 @@ pkgs.buildLinux {
     KPROBES = yes;
     KPROBE_EVENTS = yes;
     BPF_EVENTS = yes;
+    BPF_SYSCALL = yes;
     BPF_LSM = yes;
     AUDIT = yes;
+
+    # BTF lets systemd load BPF programs against this kernel's types.
+    # buildLinux supplies build-platform pahole to convert DWARF into BTF.
+    DEBUG_INFO_NONE = no;
+    DEBUG_INFO_DWARF5 = yes;
+    DEBUG_INFO_REDUCED = no;
+    DEBUG_INFO_BTF = yes;
+    DEBUG_INFO_BTF_MODULES = yes;
+
+    # Resource-pressure metrics for monitoring and systemd-oomd.
+    PSI = yes;
+    PSI_DEFAULT_DISABLED = no;
+
+    # Provide the diagnostic interface without enabling all console actions.
+    # NixOS's kernel.sysrq sysctl controls the runtime console policy.
+    MAGIC_SYSRQ = yes;
+    MAGIC_SYSRQ_DEFAULT_ENABLE = freeform "0x0";
 
     # Reference-system nftables firewall (IPv4 and IPv6).
     NETFILTER = yes;
@@ -123,7 +141,12 @@ pkgs.buildLinux {
     CMDLINE = lib.mkForce (freeform "");
   };
 
-  kernelPatches = [ ];
+  kernelPatches = [
+    {
+      name = "libbpf-c23";
+      patch = ./patches/libbpf-c23.patch;
+    }
+  ];
 
   ignoreConfigErrors = false;
 }

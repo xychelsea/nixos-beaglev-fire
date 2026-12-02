@@ -121,6 +121,10 @@ It creates a `nixos` administrator account but ships without credentials.
 | Flake output | Purpose |
 | --- | --- |
 | `nixosModules.default` | Reusable board module; also named `nixosModules.beaglev-fire`. |
+| `nixosModules.bootloader` | Separately importable FIT bootloader options; already included by the board module. |
+| `nixosModules.minimal` | Optional ext4, networking, and user policy for the reference system. |
+| `overlays.default` | Adds `pkgs.beaglevFire` board packages to a Nixpkgs package set. |
+| `templates.default` | Starting flake for a separate BeagleV Fire configuration repository. |
 | `nixosConfigurations.beaglev-fire` | Reference system for a native RISC-V build. |
 | `nixosConfigurations.beaglev-fire-cross` | Reference system built on x86-64 for RISC-V. |
 | `packages.x86_64-linux.kernel` | Board kernel; also the default package. |
@@ -147,6 +151,52 @@ Nix creates `result-*` links to the build outputs in its store. These builds
 have no login credentials. For installation, use a local configuration as
 shown below. Individual outputs can also be built with `nix build .#kernel`
 or `nix build .#boot-test` (a small BusyBox diagnostic environment).
+
+### Use the BSP in your own flake
+
+The [minimal template](templates/minimal/flake.nix) provides native and x86 cross
+configurations. In a new directory, initialize it from a local checkout:
+
+```sh
+git init
+nix flake init --template git+file:///absolute/path/to/nixos-beaglev-fire
+git add flake.nix configuration.nix .gitignore
+```
+
+Its BSP input points to this project's GitHub repository. Until your changes are
+published, change that input URL to the same `git+file:///absolute/path/...` URL.
+The template follows the BSP's pinned Nixpkgs revision. Edit `configuration.nix`
+to provision credentials, then build both installation outputs in your new repository:
+
+```sh
+nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel -o result-system
+nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage -o result-fit
+```
+
+Use these paired outputs with the installation procedure below. Its helper
+scripts, such as `tools/check-memory-layout.py`, live in the BSP checkout;
+invoke them by their full paths when working from your own repository. Boot
+generation management stays disabled until you provide verified board settings.
+
+For an existing flake, add this input and import `beaglev-fire.nixosModules.default`:
+
+```nix
+inputs.beaglev-fire.url = "github:xychelsea/nixos-beaglev-fire";
+inputs.nixpkgs.follows = "beaglev-fire/nixpkgs";
+```
+
+The board module supplies hardware support without requiring the overlay. Import
+`nixosModules.minimal` separately if you want the reference system's policy.
+To use or customize board packages, add `beaglev-fire.overlays.default` to your
+`nixpkgs.overlays`. It exposes `source`, `kernel`, and matching `kernelPackages`
+under `pkgs.beaglevFire`. On an ordinary x86 package set, use
+`pkgs.pkgsCross.riscv64.beaglevFire`; the kernel requires a RISC-V target.
+Use `beaglevFire.overrideScope` in a subsequent overlay to replace the kernel
+and have its matching package set follow the replacement.
+
+Support is tested with the locked Nixpkgs revision: x86 cross-builds and native
+RISC-V configuration evaluation. Other Nixpkgs revisions and build hosts are
+not covered by those tests.
 
 ### Add local settings and credentials
 
@@ -206,7 +256,16 @@ Use these `result-system` and `result-fit` outputs throughout installation.
 
 ### Run build checks
 
-On the **workstation**:
+On the **workstation**, run the same fast checks used for pull requests:
+
+```sh
+bash tests/ci-fast.sh
+```
+
+This evaluates the public interfaces and a separate template flake, checks the
+CI workflows, and tests FIT construction and generation management using small
+fixtures. It does not compile the kernel. For the full suite, including kernel
+configuration and compiled BTF checks:
 
 ```sh
 nix flake check -L
@@ -215,6 +274,11 @@ nix flake check -L
 This checks configuration evaluation, required kernel features, FIT images,
 memory placement, and generation management. These checks do not replace a
 physical boot test. Do not suppress missing-module failures to proceed.
+
+GitHub Actions runs fast checks on pushes and pull requests. The **Full cross
+build** workflow is started manually from Actions; it also builds the reference
+system and diagnostic image and runs the disposable FAT test. Logs and manifests
+are saved as workflow artifacts. Neither workflow accesses a physical board.
 
 ## Install on eMMC
 
@@ -701,24 +765,25 @@ installation, recovery, and generation management are proven.
 
 ### Known runtime limitations
 
-These issues remain even though the system boots without failed systemd units:
+The updated kernel has passed physical checks for BTF data, systemd BPF
+filesystem restrictions, PSI metrics, and SysRq interfaces. These limitations
+remain:
 
 | Area | Limitation |
 | --- | --- |
-| BPF security | systemd's BPF filesystem restrictions do not work. Kernel BTF (type information used by BPF programs) needs enabling and testing. |
-| Memory pressure | Pressure stall information (PSI) is disabled, so systemd-oomd, the out-of-memory service, is not validated. |
-| SysRq | The vendor kernel lacks the system-request interface expected by NixOS defaults. |
+| Memory pressure | PSI metrics work and systemd-oomd is active. The reference system has no swap; pressure-based process termination has not been tested. |
 | Flash probing | A udev rule refers to a missing `mtd_probe` helper. The eMMC/ext4 boot path works. |
 | Peripherals | GPIO startup warnings, USB disconnect events, and PCIe memory-assignment warnings need investigation. Boot success does not validate these peripherals. |
 | IPv6 | Routed connectivity has not been tested; the test network did not advertise an IPv6 router. |
 
 ## Future work
 
-The v0.2 lifecycle development milestone is complete on the tested board; it is
-not a published release tag. Next priorities are:
+The v0.2 lifecycle milestone and the first v0.3 kernel improvements are validated
+on the tested board. These are development milestones, not published release
+tags. Next priorities are:
 
 - Btrfs support, kernel improvements, and peripheral testing.
-- Installer images, stable public interfaces, and CI/release infrastructure.
+- Installer images, broader compatibility testing, and release infrastructure.
 - Integration with `nixos-hardware` and downstream NixOS configurations.
 - Declarative FPGA gateware and hardware/software co-design.
 
@@ -787,6 +852,7 @@ bundle hashes, not the completeness of the map.
 
 Configuration checks evaluate native and cross builds. Kernel checks inspect
 the generated configuration for the features and drivers required by NixOS.
+The BTF check also reads type information from the compiled RISC-V kernel.
 
 Lifecycle checks cover FIT validation, interrupted writes, retention, low-space
 failures, file ownership, and garbage collection. A shell harness checks boot
@@ -803,6 +869,22 @@ nix develop --command python3 tests/run-fat-lifecycle.py
 It requires administrator privileges to mount the temporary image. Normal
 flake checks skip this test. Neither test runs the board's firmware; physical
 boot and recovery must be tested separately.
+
+### Check a kernel update on the board
+
+Keep the confirmed system while testing a new kernel. Use the managed `boot`
+update procedure, reboot, and repeat the [running-system checks](#verify-the-running-system).
+Copy `tests/check-kernel-runtime.sh` to the board and run it there:
+
+```sh
+sudo bash check-kernel-runtime.sh
+```
+
+This checks BTF data, CPU/memory/I/O pressure metrics, systemd-oomd availability,
+and SysRq interfaces. It also verifies that a temporary systemd service is denied
+access to a filesystem by its BPF restriction. It does not trigger SysRq actions
+or deliberately exhaust memory. Confirm the generation with `mark-good` only
+after these checks and your required peripheral tests pass.
 
 ## Tested baseline
 
@@ -822,6 +904,11 @@ Physical tests passed for repeated NixOS boot, SSH and networking, managed
 updates, rollback to a previous system, two-generation retention, garbage
 collection, and direct console recovery followed by normal boot. The board had
 zero failed systemd units, and the original vendor files retained their checksums.
+
+The December 2 kernel update also passed BTF, BPF filesystem-restriction, PSI,
+and SysRq-interface checks. Its 32.15 MiB FIT passed the measured memory-layout
+check, and the new generation was confirmed with the previous system retained
+for rollback. SysRq actions and OOM-kill behavior were not exercised.
 
 Automated flake checks and the separate mounted-FAT test also passed. Sudden
 power-loss recovery, automatic recovery from a hung kernel, and full peripheral

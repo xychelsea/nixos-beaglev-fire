@@ -1,0 +1,30 @@
+Subject: [PATCH] libbpf: preserve const qualifiers with C23 string functions
+
+Backport the applicable portions of upstream commit
+d70f79fef65810faf64dbae1f3a1b5623cdb2345 by Mikhail Gavrilov:
+https://github.com/torvalds/linux/commit/d70f79fef65810faf64dbae1f3a1b5623cdb2345
+
+The pinned GCC/glibc exposes const-preserving strchr/strstr declarations.
+These pointers are read-only. The third upstream hunk changes code that is
+not present in this Microchip 6.12 tree.
+
+--- a/tools/lib/bpf/libbpf.c
++++ b/tools/lib/bpf/libbpf.c
+@@ -8166,7 +8166,7 @@ static int kallsyms_cb(unsigned long long sym_addr, char sym_type,
+ 	struct bpf_object *obj = ctx;
+ 	const struct btf_type *t;
+ 	struct extern_desc *ext;
+-	char *res;
++	const char *res;
+ 
+ 	res = strstr(sym_name, ".llvm.");
+ 	if (sym_type == 'd' && res)
+@@ -11951,7 +11951,7 @@ static int resolve_full_path(const char *file, char *result, size_t result_sz)
+ 		if (!search_paths[i])
+ 			continue;
+ 		for (s = search_paths[i]; s != NULL; s = strchr(s, ':')) {
+-			char *next_path;
++			const char *next_path;
+ 			int seg_len;
+ 
+ 			if (s[0] == ':')

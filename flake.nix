@@ -1,5 +1,5 @@
 {
-  description = "BeagleV Fire Microchip Linux development";
+  description = "NixOS board support for BeagleV Fire";
 
   inputs = {
     nixpkgs.url = "nixpkgs";
@@ -27,18 +27,13 @@
 
       pkgs = import nixpkgs {
         inherit system;
+        overlays = [ self.overlays.default ];
       };
 
       crossPkgs = pkgs.pkgsCross.riscv64;
 
-      patchedSource = import ./source.nix {
-        inherit pkgs linux-src beagle-src;
-      };
-
-      kernel = import ./kernel.nix {
-        pkgs = crossPkgs;
-        src = patchedSource;
-      };
+      patchedSource = crossPkgs.beaglevFire.source;
+      kernel = crossPkgs.beaglevFire.kernel;
 
       bootTest = import ./boot-test.nix {
         inherit pkgs crossPkgs kernel;
@@ -47,7 +42,7 @@
       boardModule = import ./modules { inherit linux-src beagle-src; };
 
       reference = cross: nixpkgs.lib.nixosSystem {
-        modules = [ boardModule ./configurations/minimal.nix ]
+        modules = [ boardModule self.nixosModules.minimal ]
           ++ nixpkgs.lib.optional cross { nixpkgs.buildPlatform = system; };
       };
 
@@ -55,6 +50,15 @@
       nixosModules = {
         default = boardModule;
         beaglev-fire = boardModule;
+        bootloader = import ./modules/bootloader.nix;
+        minimal = import ./configurations/minimal.nix;
+      };
+
+      overlays.default = import ./overlays { inherit linux-src beagle-src; };
+
+      templates.default = {
+        path = ./templates/minimal;
+        description = "Minimal BeagleV Fire system with native and x86 cross configurations";
       };
 
       nixosConfigurations = {
@@ -77,7 +81,8 @@
       };
 
       checks.${system} = import ./tests {
-        inherit pkgs kernel;
+        inherit pkgs kernel nixpkgs;
+        bsp = self;
         native = self.nixosConfigurations.beaglev-fire;
         cross = self.nixosConfigurations.beaglev-fire-cross;
       };
@@ -96,6 +101,8 @@
           e2fsprogs
           dosfstools
           nixos-install-tools
+          actionlint
+          shellcheck
         ];
       };
     };

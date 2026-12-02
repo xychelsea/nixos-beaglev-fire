@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Run from the development shell. Exercise a real, separate consumer flake.
+set -euo pipefail
+repository=$(git rev-parse --show-toplevel)
+# Git filtering excludes ignored local settings, backups, and build artifacts.
+# archive materializes the snapshot even when Nix uses lazy source trees.
+source_path=$(nix flake archive --json --no-write-lock-file "git+file://$repository" | jq -er .path)
+test ! -e "$source_path/local"
+test ! -e "$source_path/artifacts"
+temporary=$(mktemp -d)
+trap 'rm -rf "$temporary"' EXIT
+cd "$temporary"
+nix flake init --template "path:$source_path#default"
+nix eval --json .#nixosConfigurations \
+  --override-input beaglev-fire "path:$source_path" --no-write-lock-file \
+  --apply 'systems: builtins.mapAttrs (_: system: {
+    build = system.pkgs.stdenv.buildPlatform.system;
+    host = system.pkgs.stdenv.hostPlatform.system;
+    root = system.config.fileSystems."/".fsType;
+    bootloader = system.config.boot.loader.beaglev-fire.enable;
+    toplevel = system.config.system.build.toplevel.drvPath;
+    fit = system.config.system.build.fitImage.drvPath;
+  }) systems' > evaluated.json
+jq -e '
+  ."beaglev-fire".build == "riscv64-linux" and
+  ."beaglev-fire-cross".build == "x86_64-linux" and
+  all(.[]; .host == "riscv64-linux" and .root == "ext4" and
+    .bootloader == false and (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))
+' evaluated.json
+echo 'Separate downstream flake evaluated successfully without local deployment files.'

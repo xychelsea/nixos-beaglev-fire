@@ -1,0 +1,44 @@
+name: Fast checks
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@d698718aa798980d17dd749f03beae0b51183399 # v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = false
+            max-jobs = 2
+            cores = 2
+      - name: Evaluate and run fast regression tests
+        run: |
+          mkdir -p artifacts/ci
+          bash tests/ci-fast.sh 2>&1 | tee artifacts/ci/checks.log
+      - name: Save check logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fast-check-logs
+          path: artifacts/ci/
+          if-no-files-found: ignore
+          retention-days: 7

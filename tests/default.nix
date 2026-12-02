@@ -1,4 +1,4 @@
-{ pkgs, kernel, native, cross }:
+{ pkgs, kernel, native, cross, nixpkgs, bsp }:
 let
   inherit (pkgs) lib;
   release = "6.12.48-linux4microchip+fpga-2025.10-nixos";
@@ -37,13 +37,28 @@ let
     ++ map (name: { inherit name; values = [ "y" ]; }) [
       "MMC" "MMC_BLOCK" "MMC_SDHCI" "MMC_SDHCI_CADENCE" "EXT4_FS"
       "SERIAL_8250_CONSOLE" "RD_GZIP" "SECURITY_YAMA" "SECURITY_LANDLOCK" "BPF_LSM"
+      "BPF_SYSCALL" "DEBUG_INFO" "DEBUG_INFO_DWARF5" "DEBUG_INFO_BTF"
+      "DEBUG_INFO_BTF_MODULES" "PSI" "MAGIC_SYSRQ"
     ]
     ++ map (name: { inherit name; values = [ "y" "m" ]; }) [
       "EXT2_FS" "NETFILTER" "NF_CONNTRACK" "NF_TABLES" "NF_TABLES_INET"
       "NFT_CT" "NFT_FIB_INET" "NFT_LOG" "NF_LOG_SYSLOG" "NFT_LIMIT" "NFT_REJECT_INET"
     ]
+    ++ map (name: { inherit name; values = [ "n" ]; }) [
+      "DEBUG_INFO_NONE" "DEBUG_INFO_REDUCED" "PSI_DEFAULT_DISABLED"
+    ]
+    # Kconfig hides split DWARF when the cross compiler cannot provide it.
+    ++ [ { name = "DEBUG_INFO_SPLIT"; values = [ "n" null ]; } ]
+    ++ [ { name = "MAGIC_SYSRQ_DEFAULT_ENABLE"; values = [ "0x0" ]; } ]
   ));
-in {
+in (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
+  # Parse the built RISC-V kernel's BTF, not just the requested config symbols.
+  kernel-btf = pkgs.runCommand "beaglev-fire-kernel-btf-check" {
+    nativeBuildInputs = [ pkgs.pahole ];
+  } ''
+    pahole -F btf -C task_struct ${kernel.dev}/vmlinux > "$out"
+    test -s "$out"
+  '';
   rebuild-rollback = pkgs.runCommand "beaglev-fire-rebuild-rollback-test" {
     nativeBuildInputs = [ pkgs.python3 ];
   } ''
