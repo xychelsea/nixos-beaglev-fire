@@ -1,11 +1,11 @@
 # Build with --impure --file tools/deployment.nix --argstr repo "$PWD"
 # --argstr module /absolute/path/to/deployment.nix system (or fit-image).
-{ repo, module }:
+{ repo, module, configuration ? "beaglev-fire-cross" }:
 let
   # An explicit Git URL excludes ignored backups and local credentials. A plain
   # absolute path passed to getFlake can snapshot the entire working directory.
   flake = builtins.getFlake ("git+file://" + repo);
-  deployment = flake.nixosConfigurations.beaglev-fire-cross.extendModules {
+  deployment = flake.nixosConfigurations.${configuration}.extendModules {
     modules = [ (builtins.toPath module) ];
   };
 in {

@@ -28,3 +28,17 @@ jq -e '
     .bootloader == false and (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))
 ' evaluated.json
 echo 'Separate downstream flake evaluated successfully without local deployment files.'
+
+# Exercise the documented profile substitution in the same consumer repository.
+sed -i 's/beaglev-fire.nixosModules.minimal/beaglev-fire.nixosModules.btrfs/' flake.nix
+nix eval --json .#nixosConfigurations \
+  --override-input beaglev-fire "path:$source_path" --no-write-lock-file \
+  --apply 'systems: builtins.mapAttrs (_: system: {
+    root = system.config.fileSystems."/".fsType;
+    nixEarly = system.config.fileSystems."/nix".neededForBoot;
+    toplevel = system.config.system.build.toplevel.drvPath;
+    fit = system.config.system.build.fitImage.drvPath;
+  }) systems' > btrfs.json
+jq -e 'all(.[]; .root == "btrfs" and .nixEarly and
+  (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))' btrfs.json
+echo 'Separate downstream Btrfs profile evaluated successfully.'

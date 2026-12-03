@@ -36,6 +36,10 @@ boot, updates, rollback, two-generation retention, garbage collection, and
 manual recovery. See the [tested baseline](#tested-baseline) for firmware versions
 and the [known limitations](#known-runtime-limitations) for unfinished support.
 
+The Btrfs profile builds successfully and passes disposable-image tests on the
+workstation. Physical Btrfs boot and rollback remain pending. Hosted workflow
+results must be checked separately from local test results.
+
 | Board component | Specification |
 | --- | --- |
 | System on chip | Microchip PolarFire SoC with FPGA fabric |
@@ -123,10 +127,12 @@ It creates a `nixos` administrator account but ships without credentials.
 | `nixosModules.default` | Reusable board module; also named `nixosModules.beaglev-fire`. |
 | `nixosModules.bootloader` | Separately importable FIT bootloader options; already included by the board module. |
 | `nixosModules.minimal` | Optional ext4, networking, and user policy for the reference system. |
+| `nixosModules.btrfs` | Alternative reference policy with compressed root, Nix, and home subvolumes. |
 | `overlays.default` | Adds `pkgs.beaglevFire` board packages to a Nixpkgs package set. |
 | `templates.default` | Starting flake for a separate BeagleV Fire configuration repository. |
 | `nixosConfigurations.beaglev-fire` | Reference system for a native RISC-V build. |
 | `nixosConfigurations.beaglev-fire-cross` | Reference system built on x86-64 for RISC-V. |
+| `nixosConfigurations.beaglev-fire-btrfs` / `beaglev-fire-btrfs-cross` | Btrfs reference systems for native / x86 cross builds. |
 | `packages.x86_64-linux.kernel` | Board kernel; also the default package. |
 | `packages.x86_64-linux.kernel-modules` | Matching loadable kernel drivers. |
 | `packages.x86_64-linux.kernel-config` | Generated kernel configuration. |
@@ -134,6 +140,7 @@ It creates a `nixos` administrator account but ships without credentials.
 | `packages.x86_64-linux.boot-test` | Independent BusyBox diagnostic FIT. |
 | `packages.x86_64-linux.initramfs-test` | BusyBox diagnostic initramfs. |
 | `packages.x86_64-linux.fit-image` | FIT bundle for the cross reference system. |
+| `packages.x86_64-linux.fit-image-btrfs` | FIT bundle for the Btrfs cross reference system. |
 | `devShells.x86_64-linux.default` | The tools loaded by `nix develop`. |
 
 Configurations importing the board module also expose `system.build.fitImage`.
@@ -153,6 +160,13 @@ shown below. Individual outputs can also be built with `nix build .#kernel`
 or `nix build .#boot-test` (a small BusyBox diagnostic environment).
 
 ### Use the BSP in your own flake
+
+Ext4 remains the default. To use Btrfs, replace `nixosModules.minimal` with
+`nixosModules.btrfs` in your flake. This selects `@root` at `/`, `@nix` at `/nix`,
+and `@home` at `/home`, all on the filesystem labelled `nixos`. Each uses
+`compress=zstd:3`; `/nix` is mounted during early boot. The hardware module
+itself does not impose this layout. Encryption, swap, automatic snapshots,
+and Impermanence are not configured by this profile.
 
 The [minimal template](templates/minimal/flake.nix) provides native and x86 cross
 configurations. In a new directory, initialize it from a local checkout:
@@ -237,7 +251,26 @@ The deployment helper reads the local module separately. Avoid using `path:.`
 as a workaround: it copies ignored local files too. Never store secrets in the
 source tree.
 
+For a private development board, you can also add this to the local module:
+
+```nix
+security.sudo.extraRules = [ {
+  users = [ "nixos" ];
+  commands = [ { command = "ALL"; options = [ "NOPASSWD" ]; } ];
+} ];
+```
+
+This lets that account administer the board without entering a password. SSH
+still uses your key, and root SSH remains disabled. After activating the change,
+check `sudo -n true` in a fresh SSH connection. Use `sudo -n` in automation so
+missing privileges fail immediately. Keep this setting in your private
+deployment configuration; the public reference retains password protection.
+
 ### Build the matching installation artifacts
+
+For a local Btrfs deployment, add
+`--argstr configuration beaglev-fire-btrfs-cross` to **both** deployment-helper
+build commands below. Without this argument they continue to build ext4.
 
 On the **workstation**, build both outputs from the same local configuration:
 
@@ -287,6 +320,14 @@ are saved as workflow artifacts. Neither workflow accesses a physical board.
 > NixOS. Identify the actual device and complete a verified backup before writing.
 > Preserve the partition table, boot payload partition, FAT firmware files, and
 > eMMC boot0/boot1 areas. This is a manual installation, not an installer image.
+
+When replacing an existing managed NixOS installation, take a fresh backup
+first. Reformatting root removes the store paths used by its old generations;
+their FIT files are no longer a recovery system. Archive the old managed boot
+state and verify ownership before removing its NixOS boot files and
+`boot.scr.uimg` bootstrap. Preserve vendor `boot.scr` and recovery files. Boot
+the new manual bundle, validate it, then adopt it as described below. Until
+then, recovery requires restoring the backup and matching boot artifacts.
 
 ### 1. Establish serial access and inspect the board
 
@@ -394,17 +435,43 @@ For example, an assignment has the form `target_mount=/mnt/beaglev-fire`; the
 directory must be empty and unused. Check every assigned value before continuing.
 
 The following guards reject missing variables. They do not verify device identity
-or backup correctness. **The `mkfs.ext4` command erases the selected partition.**
+or backup correctness. **Either formatting procedure erases the selected partition.**
 
 ```sh
 : "${target_root_partition:?Set the verified root partition}"
 : "${target_firmware_partition:?Set the verified firmware partition}"
 : "${target_mount:?Set an empty mount directory}"
 : "${password_hash_file:?Set the protected hash file path}"
+```
 
+For the **ext4 profile**:
+
+```sh
 sudo mkfs.ext4 -L nixos "$target_root_partition"
 sudo mkdir -p "$target_mount"
 sudo mount "$target_root_partition" "$target_mount"
+```
+
+For the **Btrfs profile**, use this instead. The three subvolumes share the same
+partition's free space; they do not reserve fixed capacities:
+
+```sh
+sudo mkfs.btrfs -L nixos "$target_root_partition"
+sudo mkdir -p "$target_mount"
+sudo mount -o subvolid=5 "$target_root_partition" "$target_mount"
+sudo btrfs subvolume create "$target_mount/@root"
+sudo btrfs subvolume create "$target_mount/@nix"
+sudo btrfs subvolume create "$target_mount/@home"
+sudo umount "$target_mount"
+sudo mount -o subvol=@root,noatime,compress=zstd:3 "$target_root_partition" "$target_mount"
+sudo mkdir -p "$target_mount/nix" "$target_mount/home"
+sudo mount -o subvol=@nix,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/nix"
+sudo mount -o subvol=@home,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/home"
+```
+
+For **either profile**, mount the existing firmware filesystem:
+
+```sh
 sudo mkdir -p "$target_mount/boot/firmware"
 sudo mount "$target_firmware_partition" "$target_mount/boot/firmware"
 ```
@@ -454,6 +521,12 @@ After those checks pass, flush pending writes and unmount in this order:
 ```sh
 sync
 sudo umount "$target_mount/boot/firmware"
+```
+
+For Btrfs, also unmount `"$target_mount/home"` and `"$target_mount/nix"` before
+unmounting the root. Then, for either profile:
+
+```sh
 sudo umount "$target_mount"
 ```
 
@@ -565,7 +638,8 @@ is specific to the recorded firmware. Do not copy the exception to a different
 memory map without checking it.
 
 The module rejects NixOS specialisations and initrd secrets, which this initial
-generation format does not support. Keep sudo password protection enabled.
+generation format does not support. The optional private development sudo rule
+does not change the bootloader's checks or the public profile defaults.
 The installer uses tools built for RISC-V and runs on the board, even when the
 system itself was cross-compiled on the workstation.
 
@@ -864,11 +938,23 @@ An additional **workstation-only** test uses a newly created 128 MiB FAT image:
 ```sh
 sudo -v
 nix develop --command python3 tests/run-fat-lifecycle.py
+nix develop --command python3 tests/run-btrfs-filesystem.py
 ```
 
 It requires administrator privileges to mount the temporary image. Normal
 flake checks skip this test. Neither test runs the board's firmware; physical
 boot and recovery must be tested separately.
+
+The Btrfs test creates a disposable 1 GiB image and checks subvolumes, actual
+compression, snapshot isolation, scrub, and persistence after remounting. It
+tests the workstation's filesystem implementation, not the board kernel.
+The manual full-build workflow runs both image tests and builds both profiles.
+
+On a Btrfs reference board, run `sudo -n bash check-btrfs-runtime.sh` after copying
+`tests/check-btrfs-runtime.sh` there. It checks the three mounts, compression,
+device errors, and a read-only scrub. Also test persistence across a reboot and
+the normal generation update/rollback cycle. A NixOS rollback selects an older
+system configuration; it does not restore home files or other filesystem data.
 
 ### Check a kernel update on the board
 

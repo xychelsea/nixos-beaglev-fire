@@ -12,6 +12,7 @@
       system = cross: nixpkgs.lib.nixosSystem {
         modules = [
           beaglev-fire.nixosModules.default
+          # Replace minimal with btrfs for the @root, @nix, @home profile.
           beaglev-fire.nixosModules.minimal
           ./configuration.nix
           { nixpkgs.overlays = [ beaglev-fire.overlays.default ]; }

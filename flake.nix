@@ -41,8 +41,8 @@
 
       boardModule = import ./modules { inherit linux-src beagle-src; };
 
-      reference = cross: nixpkgs.lib.nixosSystem {
-        modules = [ boardModule self.nixosModules.minimal ]
+      reference = profile: cross: nixpkgs.lib.nixosSystem {
+        modules = [ boardModule profile ]
           ++ nixpkgs.lib.optional cross { nixpkgs.buildPlatform = system; };
       };
 
@@ -52,6 +52,7 @@
         beaglev-fire = boardModule;
         bootloader = import ./modules/bootloader.nix;
         minimal = import ./configurations/minimal.nix;
+        btrfs = import ./configurations/btrfs.nix;
       };
 
       overlays.default = import ./overlays { inherit linux-src beagle-src; };
@@ -62,8 +63,10 @@
       };
 
       nixosConfigurations = {
-        beaglev-fire = reference false;
-        beaglev-fire-cross = reference true;
+        beaglev-fire = reference self.nixosModules.minimal false;
+        beaglev-fire-cross = reference self.nixosModules.minimal true;
+        beaglev-fire-btrfs = reference self.nixosModules.btrfs false;
+        beaglev-fire-btrfs-cross = reference self.nixosModules.btrfs true;
       };
 
       packages.${system} = {
@@ -78,6 +81,7 @@
         boot-test = bootTest.fit;
         initramfs-test = bootTest.initramfs;
         fit-image = self.nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage;
+        fit-image-btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.fitImage;
       };
 
       checks.${system} = import ./tests {
@@ -100,6 +104,8 @@
           python3
           e2fsprogs
           dosfstools
+          btrfs-progs
+          compsize
           nixos-install-tools
           actionlint
           shellcheck
