@@ -453,20 +453,22 @@ sudo mount "$target_root_partition" "$target_mount"
 ```
 
 For the **Btrfs profile**, use this instead. The three subvolumes share the same
-partition's free space; they do not reserve fixed capacities:
+partition's free space; they do not reserve fixed capacities. `-f` replaces the
+old filesystem, and `-K` skips discard commands over the HSS USB connection:
 
 ```sh
-sudo mkfs.btrfs -L nixos "$target_root_partition"
+sudo mkfs.btrfs -f -K -L nixos "$target_root_partition"
 sudo mkdir -p "$target_mount"
-sudo mount -o subvolid=5 "$target_root_partition" "$target_mount"
+sudo mount -t btrfs -o subvolid=5 "$target_root_partition" "$target_mount"
 sudo btrfs subvolume create "$target_mount/@root"
 sudo btrfs subvolume create "$target_mount/@nix"
 sudo btrfs subvolume create "$target_mount/@home"
+sudo chmod 0755 "$target_mount/@root" "$target_mount/@nix" "$target_mount/@home"
 sudo umount "$target_mount"
-sudo mount -o subvol=@root,noatime,compress=zstd:3 "$target_root_partition" "$target_mount"
+sudo mount -t btrfs -o subvol=@root,noatime,compress=zstd:3 "$target_root_partition" "$target_mount"
 sudo mkdir -p "$target_mount/nix" "$target_mount/home"
-sudo mount -o subvol=@nix,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/nix"
-sudo mount -o subvol=@home,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/home"
+sudo mount -t btrfs -o subvol=@nix,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/nix"
+sudo mount -t btrfs -o subvol=@home,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/home"
 ```
 
 For **either profile**, mount the existing firmware filesystem:
