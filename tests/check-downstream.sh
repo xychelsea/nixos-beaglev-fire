@@ -4,7 +4,8 @@ set -euo pipefail
 repository=$(git rev-parse --show-toplevel)
 # Git filtering excludes ignored local settings, backups, and build artifacts.
 # archive materializes the snapshot even when Nix uses lazy source trees.
-source_path=$(nix flake archive --json --no-write-lock-file "git+file://$repository" | jq -er .path)
+# CI uses a shallow checkout; none of these checks needs a Git revision count.
+source_path=$(nix flake archive --json --no-write-lock-file "git+file://$repository?shallow=1" | jq -er .path)
 test ! -e "$source_path/local"
 test ! -e "$source_path/artifacts"
 temporary=$(mktemp -d)
@@ -28,3 +29,18 @@ jq -e '
     .bootloader == false and (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))
 ' evaluated.json
 echo 'Separate downstream flake evaluated successfully without local deployment files.'
+
+# Exercise the documented profile substitution in the same consumer repository.
+sed -i 's/beaglev-fire.nixosModules.minimal/beaglev-fire.nixosModules.btrfs/' flake.nix
+nix eval --json .#nixosConfigurations \
+  --override-input beaglev-fire "path:$source_path" --no-write-lock-file \
+  --apply 'systems: builtins.mapAttrs (_: system: {
+    root = system.config.fileSystems."/".fsType;
+    nixEarly = system.config.fileSystems."/nix".neededForBoot;
+    homeEarly = system.config.fileSystems."/home".neededForBoot;
+    toplevel = system.config.system.build.toplevel.drvPath;
+    fit = system.config.system.build.fitImage.drvPath;
+  }) systems' > btrfs.json
+jq -e 'all(.[]; .root == "btrfs" and .nixEarly and .homeEarly and
+  (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))' btrfs.json
+echo 'Separate downstream Btrfs profile evaluated successfully.'

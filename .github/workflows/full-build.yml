@@ -40,7 +40,7 @@ jobs:
           free -h > artifacts/ci/memory-before.txt
       - name: Run all checks, including kernel and BTF validation
         run: nix flake check -L 2>&1 | tee artifacts/ci/full-checks.log
-      - name: Build the reference system and diagnostic image
+      - name: Build both reference systems and the diagnostic image
         run: |
           nix build -L \
             .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel \
@@ -48,12 +48,25 @@ jobs:
           cp result-ci-1/manifest.json artifacts/ci/manifest.json
           cp result-ci-1/fit-info.txt artifacts/ci/fit-info.txt
           readlink -f result-ci result-ci-1 result-ci-2 > artifacts/ci/outputs.txt
+          nix build -L \
+            .#nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.toplevel \
+            .#fit-image-btrfs -o result-ci-btrfs 2>&1 | tee artifacts/ci/btrfs-build.log
+          cp result-ci-btrfs-1/manifest.json artifacts/ci/btrfs-manifest.json
+          cp result-ci-btrfs-1/fit-info.txt artifacts/ci/btrfs-fit-info.txt
+          readlink -f result-ci-btrfs result-ci-btrfs-1 >> artifacts/ci/outputs.txt
       - name: Test the separate downstream flake
         run: nix develop --command bash tests/check-downstream.sh 2>&1 | tee artifacts/ci/downstream.log
       - name: Test generation management on a disposable FAT image
         run: |
           sudo -n true
           nix develop --command python3 tests/run-fat-lifecycle.py 2>&1 | tee artifacts/ci/fat-test.log
+      - name: Test subvolumes and compression on a disposable Btrfs image
+        run: nix develop --command python3 tests/run-btrfs-filesystem.py 2>&1 | tee artifacts/ci/btrfs-filesystem.log
+      - name: Record final runner capacity
+        if: always()
+        run: |
+          df -h > artifacts/ci/disk-after.txt
+          free -h > artifacts/ci/memory-after.txt
       - name: Save build evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

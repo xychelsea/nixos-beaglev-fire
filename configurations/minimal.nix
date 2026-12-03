@@ -1,4 +1,4 @@
-{ pkgs, modulesPath, ... }:
+{ pkgs, lib, modulesPath, ... }:
 
 {
   imports = [
@@ -38,9 +38,9 @@
   ];
 
   fileSystems."/" = {
-    device = "/dev/disk/by-label/nixos";
-    fsType = "ext4";
-    options = [
+    device = lib.mkDefault "/dev/disk/by-label/nixos";
+    fsType = lib.mkDefault "ext4";
+    options = lib.mkDefault [
       "noatime"
     ];
   };

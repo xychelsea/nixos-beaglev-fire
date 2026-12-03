@@ -42,16 +42,20 @@ let
     ]
     ++ map (name: { inherit name; values = [ "y" "m" ]; }) [
       "EXT2_FS" "NETFILTER" "NF_CONNTRACK" "NF_TABLES" "NF_TABLES_INET"
+      "BTRFS_FS" "CRYPTO_CRC32C" "CRYPTO_XXHASH" "CRYPTO_SHA256" "CRYPTO_BLAKE2B"
+      "ZSTD_COMPRESS" "ZSTD_DECOMPRESS"
       "NFT_CT" "NFT_FIB_INET" "NFT_LOG" "NF_LOG_SYSLOG" "NFT_LIMIT" "NFT_REJECT_INET"
     ]
     ++ map (name: { inherit name; values = [ "n" ]; }) [
       "DEBUG_INFO_NONE" "DEBUG_INFO_REDUCED" "PSI_DEFAULT_DISABLED"
     ]
+    ++ [ { name = "BTRFS_FS_POSIX_ACL"; values = [ "y" ]; } ]
     # Kconfig hides split DWARF when the cross compiler cannot provide it.
     ++ [ { name = "DEBUG_INFO_SPLIT"; values = [ "n" null ]; } ]
     ++ [ { name = "MAGIC_SYSRQ_DEFAULT_ENABLE"; values = [ "0x0" ]; } ]
   ));
 in (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
+  btrfs-configuration = import ./btrfs.nix { inherit pkgs bsp; };
   # Parse the built RISC-V kernel's BTF, not just the requested config symbols.
   kernel-btf = pkgs.runCommand "beaglev-fire-kernel-btf-check" {
     nativeBuildInputs = [ pkgs.pahole ];
