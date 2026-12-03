@@ -37,9 +37,10 @@ nix eval --json .#nixosConfigurations \
   --apply 'systems: builtins.mapAttrs (_: system: {
     root = system.config.fileSystems."/".fsType;
     nixEarly = system.config.fileSystems."/nix".neededForBoot;
+    homeEarly = system.config.fileSystems."/home".neededForBoot;
     toplevel = system.config.system.build.toplevel.drvPath;
     fit = system.config.system.build.fitImage.drvPath;
   }) systems' > btrfs.json
-jq -e 'all(.[]; .root == "btrfs" and .nixEarly and
+jq -e 'all(.[]; .root == "btrfs" and .nixEarly and .homeEarly and
   (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))' btrfs.json
 echo 'Separate downstream Btrfs profile evaluated successfully.'

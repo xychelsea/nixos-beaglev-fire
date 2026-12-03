@@ -13,6 +13,7 @@ let
     && builtins.elem "btrfs" c.boot.initrd.kernelModules
     && !c.boot.initrd.allowMissingModules
     && mounts."/nix".neededForBoot
+    && mounts."/home".neededForBoot
     && lib.all (pair:
       mounts.${pair.mount}.fsType == "btrfs"
       && mounts.${pair.mount}.device == "/dev/disk/by-label/nixos"

@@ -20,6 +20,8 @@
       device = lib.mkDefault config.fileSystems."/".device;
       fsType = "btrfs";
       options = [ "subvol=@home" "noatime" "compress=zstd:3" ];
+      # User activation creates home directories before stage-2 local mounts.
+      neededForBoot = true;
     };
   };
 }

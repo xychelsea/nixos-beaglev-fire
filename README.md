@@ -164,7 +164,8 @@ or `nix build .#boot-test` (a small BusyBox diagnostic environment).
 Ext4 remains the default. To use Btrfs, replace `nixosModules.minimal` with
 `nixosModules.btrfs` in your flake. This selects `@root` at `/`, `@nix` at `/nix`,
 and `@home` at `/home`, all on the filesystem labelled `nixos`. Each uses
-`compress=zstd:3`; `/nix` is mounted during early boot. The hardware module
+`compress=zstd:3`; `/nix` and `/home` mount during early boot so system and user
+activation see the correct subvolumes. The hardware module
 itself does not impose this layout. Encryption, swap, automatic snapshots,
 and Impermanence are not configured by this profile.
 
