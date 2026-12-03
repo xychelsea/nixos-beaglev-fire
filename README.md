@@ -30,15 +30,16 @@ project keeps the existing vendor firmware and FPGA configuration.
 
 ## Current status and hardware
 
-Physical testing has verified NixOS boot from ext4 on eMMC, Ethernet with DHCP,
-SSH key login, DNS, and HTTPS. The optional boot manager supports automatic
-boot, updates, rollback, two-generation retention, garbage collection, and
+Physical testing has verified NixOS boot from ext4 and Btrfs on eMMC, Ethernet
+with DHCP, SSH key login, DNS, and HTTPS. The optional boot manager supports
+automatic boot, updates, rollback, two-generation retention, garbage collection, and
 manual recovery. See the [tested baseline](#tested-baseline) for firmware versions
 and the [known limitations](#known-runtime-limitations) for unfinished support.
 
-The Btrfs profile builds successfully and passes disposable-image tests on the
-workstation. Physical Btrfs boot and rollback remain pending. Hosted workflow
-results must be checked separately from local test results.
+The Btrfs profile uses compressed subvolumes for the root filesystem, Nix store,
+and home directories. Physical updates, rollback, and data persistence have
+passed. Hosted CI also passes the fast checks and full cross-build workflow,
+including disposable FAT and Btrfs filesystem tests.
 
 | Board component | Specification |
 | --- | --- |
@@ -479,7 +480,7 @@ sudo mkdir -p "$target_mount/boot/firmware"
 sudo mount "$target_firmware_partition" "$target_mount/boot/firmware"
 ```
 
-Proceed only if formatting and both mounts succeeded. Install the built system:
+Proceed only if formatting and all mounts succeeded. Install the built system:
 
 ```sh
 sudo "$(command -v nixos-install)" --root "$target_mount" \
@@ -849,17 +850,17 @@ remain:
 | Area | Limitation |
 | --- | --- |
 | Memory pressure | PSI metrics work and systemd-oomd is active. The reference system has no swap; pressure-based process termination has not been tested. |
-| Flash probing | A udev rule refers to a missing `mtd_probe` helper. The eMMC/ext4 boot path works. |
+| Flash probing | A udev rule refers to a missing `mtd_probe` helper. The eMMC boot paths work with ext4 and Btrfs. |
 | Peripherals | GPIO startup warnings, USB disconnect events, and PCIe memory-assignment warnings need investigation. Boot success does not validate these peripherals. |
 | IPv6 | Routed connectivity has not been tested; the test network did not advertise an IPv6 router. |
 
 ## Future work
 
-The v0.2 lifecycle milestone and the first v0.3 kernel improvements are validated
-on the tested board. These are development milestones, not published release
-tags. Next priorities are:
+The v0.2 lifecycle milestone, initial v0.3 kernel improvements, and Btrfs profile
+are validated on the tested board. These are development milestones, not
+published release tags. Next priorities are:
 
-- Btrfs support, kernel improvements, and peripheral testing.
+- Further kernel maintenance and peripheral testing.
 - Installer images, broader compatibility testing, and release infrastructure.
 - Integration with `nixos-hardware` and downstream NixOS configurations.
 - Declarative FPGA gateware and hardware/software co-design.
@@ -977,7 +978,7 @@ after these checks and your required peripheral tests pass.
 
 ## Tested baseline
 
-The initial installation and lifecycle tests used this combination:
+The tested installation and lifecycle baseline is:
 
 | Component | Tested version or configuration |
 | --- | --- |
@@ -986,8 +987,8 @@ The initial installation and lifecycle tests used this combination:
 | HSS | `0.99.36-BVF-0.3.0` |
 | OpenSBI | `1.2` |
 | U-Boot | `2025.07-linux4microchip+fpga-2025.10-g39c0ca7a59bc` |
-| Storage | Ext4 root; existing 128 MiB FAT firmware partition |
-| Approximate sizes | 1.2 GiB system closure; 31 MiB FIT |
+| Storage | Ext4 or Btrfs root; existing 128 MiB FAT firmware partition |
+| Approximate sizes | 1.2 GiB system closure; 31–37 MiB FIT, depending on profile |
 
 Physical tests passed for repeated NixOS boot, SSH and networking, managed
 updates, rollback to a previous system, two-generation retention, garbage
@@ -999,7 +1000,13 @@ and SysRq-interface checks. Its 32.15 MiB FIT passed the measured memory-layout
 check, and the new generation was confirmed with the previous system retained
 for rollback. SysRq actions and OOM-kill behavior were not exercised.
 
-Automated flake checks and the separate mounted-FAT test also passed. Sudden
-power-loss recovery, automatic recovery from a hung kernel, and full peripheral
+The December 3 Btrfs tests passed compressed `@root`, `@nix`, and `@home` boot,
+updates and rollback, persistence across reboots, read-only scrub, and garbage
+collection with both retained generations intact. The partition table and
+vendor firmware were preserved; a verified pre-install eMMC backup is kept locally.
+
+Local and hosted checks passed, including full cross-builds and disposable FAT
+and Btrfs filesystem tests. Sudden power-loss recovery, automatic recovery from
+a hung kernel, and full peripheral
 support remain unverified. Raw logs, manifests, measured memory maps, and backups
 are kept locally under Git-ignored `artifacts/`, rather than in this guide.
