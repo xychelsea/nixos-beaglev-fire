@@ -4,7 +4,8 @@ set -euo pipefail
 repository=$(git rev-parse --show-toplevel)
 # Git filtering excludes ignored local settings, backups, and build artifacts.
 # archive materializes the snapshot even when Nix uses lazy source trees.
-source_path=$(nix flake archive --json --no-write-lock-file "git+file://$repository" | jq -er .path)
+# CI uses a shallow checkout; none of these checks needs a Git revision count.
+source_path=$(nix flake archive --json --no-write-lock-file "git+file://$repository?shallow=1" | jq -er .path)
 test ! -e "$source_path/local"
 test ! -e "$source_path/artifacts"
 temporary=$(mktemp -d)

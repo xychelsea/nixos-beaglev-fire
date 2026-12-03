@@ -4,7 +4,7 @@
 let
   # An explicit Git URL excludes ignored backups and local credentials. A plain
   # absolute path passed to getFlake can snapshot the entire working directory.
-  flake = builtins.getFlake ("git+file://" + repo);
+  flake = builtins.getFlake ("git+file://" + repo + "?shallow=1");
   deployment = flake.nixosConfigurations.${configuration}.extendModules {
     modules = [ (builtins.toPath module) ];
   };

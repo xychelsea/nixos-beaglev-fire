@@ -42,7 +42,7 @@ jobs:
           from pathlib import Path
           log = Path("artifacts/ci/checks.log")
           if log.exists():
-              context = "\n".join(log.read_text(errors="replace").splitlines()[-80:])[-12000:]
+              context = "\n".join(log.read_text(errors="replace").splitlines()[-80:])[-3000:]
               context = context.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print("::error title=Fast check failure context::" + context)
           PY
