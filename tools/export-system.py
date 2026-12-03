@@ -9,6 +9,15 @@ from pathlib import Path
 import subprocess
 
 
+def export_closure(system, archive):
+    """Shared by update exports and complete installation bundles."""
+    closure = subprocess.run(["nix-store", "--query", "--requisites", str(system)],
+                             check=True, capture_output=True, text=True).stdout.splitlines()
+    with Path(archive).open("xb") as output:
+        subprocess.run(["nix-store", "--export", *closure], check=True, stdout=output)
+    return closure
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", type=Path)
@@ -17,12 +26,9 @@ def main():
     system = args.system.resolve(strict=True)
     if system.parent != Path("/nix/store") or not (system / "sw/bin/beaglev-fire-boot").is_file():
         parser.error("Expected a completed NixOS system with the lifecycle module enabled")
-    closure = subprocess.run(["nix-store", "--query", "--requisites", str(system)],
-                             check=True, capture_output=True, text=True).stdout.splitlines()
     args.destination.mkdir(parents=True, exist_ok=False)
     archive = args.destination / "system.closure"
-    with archive.open("wb") as output:
-        subprocess.run(["nix-store", "--export", *closure], check=True, stdout=output)
+    export_closure(system, archive)
     record = args.destination / "system-path"
     record.write_text(str(system) + "\n")
     lines = []

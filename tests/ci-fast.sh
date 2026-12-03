@@ -5,6 +5,7 @@ nix flake check --no-build
 nix build --no-link -L \
   .#checks.x86_64-linux.configuration \
   .#checks.x86_64-linux.btrfs-configuration \
+  .#checks.x86_64-linux.installer \
   .#checks.x86_64-linux.lifecycle-configuration \
   .#checks.x86_64-linux.public-api \
   .#checks.x86_64-linux.downstream \

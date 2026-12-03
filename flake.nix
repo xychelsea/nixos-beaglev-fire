@@ -40,6 +40,7 @@
       };
 
       boardModule = import ./modules { inherit linux-src beagle-src; };
+      installer = import ./packages/installer { inherit pkgs; };
 
       reference = profile: cross: nixpkgs.lib.nixosSystem {
         modules = [ boardModule profile ]
@@ -70,7 +71,13 @@
       };
 
       packages.${system} = {
-        inherit kernel;
+        inherit kernel installer;
+        recovery-kit = pkgs.runCommand "beaglev-fire-recovery-kit" {} ''
+          mkdir -p $out/bin $out/diagnostics
+          ln -s ${installer}/bin/beaglev-fire-installer $out/bin/beaglev-fire-installer
+          cp ${bootTest.fit}/beaglev_fire-nix-test.itb $out/diagnostics/
+          cp ${./README.md} $out/README.md
+        '';
 
         source = patchedSource;
         kernel-config = kernel.configfile;
@@ -84,6 +91,11 @@
         fit-image-btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.fitImage;
       };
 
+      apps.${system}.installer = {
+        type = "app";
+        program = "${installer}/bin/beaglev-fire-installer";
+      };
+
       checks.${system} = import ./tests {
         inherit pkgs kernel nixpkgs;
         bsp = self;
@@ -93,6 +105,8 @@
 
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
+          nix
+          systemd
           git
           dtc
           ubootTools
@@ -109,6 +123,7 @@
           nixos-install-tools
           actionlint
           shellcheck
+          installer
         ];
       };
     };

@@ -9,7 +9,7 @@
   #   hashedPasswordFile = "/var/lib/nixos/secrets/nixos-password";
   # };
 
-  # Enable boot.loader.beaglev-fire only after the first manual installation.
+  # Enable boot.loader.beaglev-fire before exporting a fresh installation bundle.
   # Follow the BSP README to supply the FAT UUID, U-Boot MMC partition, and a
   # measured memory-layout JSON. Never copy another board's values blindly.
 }

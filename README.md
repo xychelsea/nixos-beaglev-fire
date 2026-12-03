@@ -142,10 +142,14 @@ It creates a `nixos` administrator account but ships without credentials.
 | `packages.x86_64-linux.initramfs-test` | BusyBox diagnostic initramfs. |
 | `packages.x86_64-linux.fit-image` | FIT bundle for the cross reference system. |
 | `packages.x86_64-linux.fit-image-btrfs` | FIT bundle for the Btrfs cross reference system. |
+| `packages.x86_64-linux.installer` / `apps.x86_64-linux.installer` | Workstation installation and backup-restoration tool. |
+| `packages.x86_64-linux.recovery-kit` | Host recovery tool and BusyBox diagnostic FIT. |
 | `devShells.x86_64-linux.default` | The tools loaded by `nix develop`. |
 
 Configurations importing the board module also expose `system.build.fitImage`.
-It builds a bundle for that configuration's selected generation.
+Lifecycle-enabled configurations expose `system.build.beaglevFireInstallSpec`
+for exporting an installation bundle. These outputs describe a completed
+configuration; they are not embedded in its system closure.
 
 For a **reference build on the workstation**, run:
 
@@ -271,8 +275,8 @@ deployment configuration; the public reference retains password protection.
 ### Build the matching installation artifacts
 
 For a local Btrfs deployment, add
-`--argstr configuration beaglev-fire-btrfs-cross` to **both** deployment-helper
-build commands below. Without this argument they continue to build ext4.
+`--argstr configuration beaglev-fire-btrfs-cross` to each deployment-helper
+build command. Without this argument they continue to build ext4.
 
 On the **workstation**, build both outputs from the same local configuration:
 
@@ -317,252 +321,136 @@ are saved as workflow artifacts. Neither workflow accesses a physical board.
 
 ## Install on eMMC
 
-> [!WARNING]
-> This procedure formats the existing root partition and replaces Debian with
-> NixOS. Identify the actual device and complete a verified backup before writing.
-> Preserve the partition table, boot payload partition, FAT firmware files, and
-> eMMC boot0/boot1 areas. This is a manual installation, not an installer image.
+The workstation installer replaces only the existing root filesystem and the
+BSP's verified boot files. It preserves the partition table, boot payload,
+vendor FAT files, and eMMC boot0/boot1. It supports the reference ext4 and Btrfs
+layouts; custom partitioning and encryption are not supported.
 
-When replacing an existing managed NixOS installation, take a fresh backup
-first. Reformatting root removes the store paths used by its old generations;
-their FIT files are no longer a recovery system. Archive the old managed boot
-state and verify ownership before removing its NixOS boot files and
-`boot.scr.uimg` bootstrap. Preserve vendor `boot.scr` and recovery files. Boot
-the new manual bundle, validate it, then adopt it as described below. Until
-then, recovery requires restoring the backup and matching boot artifacts.
+Installation still needs a working serial recovery path and a verified backup.
+The commands below run on the **workstation**, except where marked otherwise.
+The tool uses `sudo -n` for storage access: arrange workstation administrator
+access first (`sudo -v` if required). It fails instead of prompting midway.
 
-### 1. Establish serial access and inspect the board
+### 1. Inspect the board and its boot settings
 
-On the **workstation**, open the tested serial connection using `nix-shell -p`:
+Open the serial console with tools supplied by Nix:
 
 ```sh
 nix-shell -p picocom --run 'picocom --baud 115200 --flow n /dev/ttyACM0'
 ```
 
-Exit with Ctrl-A, then Ctrl-X. Only one program should use the port at a time.
-If the workstation user lacks device permissions, run the resolved executable
-through sudo inside that shell:
+Only one program may use the serial port. If access needs root, run the resolved
+`picocom` executable through sudo inside that shell. Record the board's firmware
+versions and the U-Boot output from `version`, `bdinfo`, and `printenv`; also use
+`lmb dump all` if available. Keep a measured memory-layout JSON as explained in
+[Memory layout reference](#memory-layout-reference). Do not reuse another
+board's addresses or UUIDs without checking them.
 
-```sh
-nix-shell -p picocom --run 'sudo "$(command -v picocom)" --baud 115200 --flow n /dev/ttyACM0'
-```
-
-On the **existing board Linux system**, record storage and network information:
-
-```sh
-lsblk -b -f
-findmnt
-ip address
-ip route
-```
-
-Save firmware versions and board identification as well. Confirm that you can
-reset into HSS and interrupt automatic boot. SSH alone cannot recover a system
-that fails before networking starts.
-
-### 2. Check memory placement before installation
-
-At the **U-Boot serial prompt**, collect:
-
-```text
-version
-bdinfo
-printenv
-```
-
-Also collect `lmb dump all` if that command is available; it lists memory regions
-reserved by the bootloader. Record HSS and gateware versions and all reserved
-areas before selecting addresses. The [memory layout reference](#memory-layout-reference)
-explains which areas matter and provides the JSON structure to fill in.
-
-On the **workstation**, save those measurements in `local/memory-layout.json`
-and check your deployment bundle:
-
-```sh
-python3 tools/check-memory-layout.py result-fit local/memory-layout.json
-```
-
-The checker verifies file hashes and confirms that the supplied address ranges
-fit in RAM without overlapping reserved memory. It prints three `setenv` commands
-for the later U-Boot step. It cannot tell whether you omitted a reservation:
-review the measured map and U-Boot's runtime addresses too. Stop on any failure
-or unexplained difference from the board's actual layout.
-
-### 3. Export and back up the eMMC
-
-Reset into **HSS**, stop automatic boot, and enter:
+Enter **HSS** and expose the offline eMMC:
 
 ```text
 mmc
 usbdmsc
 ```
 
-HSS now exposes the eMMC as USB storage. On the **workstation**:
-
-1. Identify the exported device by its serial or stable device identity, size,
-   and partition table. A `/dev/sdX` letter alone is not sufficient.
-2. Unmount any partitions automatically mounted by the workstation.
-3. Save a full raw device backup, partition-table dump, and FAT file backup in
-   `artifacts/backups/<board>/<timestamp>/`. Replace the bracketed names with
-   local identifiers. This directory is ignored by Git; keep backups private.
-4. Save SHA-256 checksums. Confirm that the raw image size equals the device
-   size reported by `blockdev --getsize64` for the identified device.
-5. Read and hash the entire device a second time, while it remains offline, and
-   compare that hash with the backup's hash. Record the device identity too.
-
-Do not proceed until the backup matches and the destination is unambiguous.
-If the partition layout differs from your recorded layout, reconcile that
-difference before selecting a partition.
-
-The tested board had a small boot payload in partition 1, a 128 MiB FAT firmware
-filesystem in partition 2, and an approximately 15.5 GB ext4 root filesystem in
-partition 3. These are observations for that board, not universal device choices.
-
-### 4. Populate the root filesystem
-
-Run this step on the **workstation**, in the development shell, with the board
-still in HSS USB storage mode. All target partitions must initially be unmounted.
-
-Set these shell variables to the paths you have verified; the table describes
-their meanings rather than providing device names to copy blindly:
-
-| Shell variable | Required value |
-| --- | --- |
-| `target_root_partition` | Stable path to the board's root partition that will be formatted. |
-| `target_firmware_partition` | Stable path to the board's existing FAT firmware partition. |
-| `target_mount` | Absolute path to an empty workstation mount directory. |
-| `password_hash_file` | Absolute path to the protected password hash file outside the repository. |
-
-For example, an assignment has the form `target_mount=/mnt/beaglev-fire`; the
-directory must be empty and unused. Check every assigned value before continuing.
-
-The following guards reject missing variables. They do not verify device identity
-or backup correctness. **Either formatting procedure erases the selected partition.**
+On the workstation, inspect the device:
 
 ```sh
-: "${target_root_partition:?Set the verified root partition}"
-: "${target_firmware_partition:?Set the verified firmware partition}"
-: "${target_mount:?Set an empty mount directory}"
-: "${password_hash_file:?Set the protected hash file path}"
+lsblk -o NAME,TRAN,SERIAL,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
 ```
 
-For the **ext4 profile**:
+Set `device` to its stable `/dev/disk/by-id/...` path, `root_partuuid` and
+`firmware_partuuid` to the two verified partition identifiers, and `serial` to
+the USB serial. These are local variables, not values supplied by this project.
+Unmount any automatically mounted partitions before continuing.
 
 ```sh
-sudo mkfs.ext4 -L nixos "$target_root_partition"
-sudo mkdir -p "$target_mount"
-sudo mount "$target_root_partition" "$target_mount"
+nix run .#installer -- inspect --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid"
 ```
 
-For the **Btrfs profile**, use this instead. The three subvolumes share the same
-partition's free space; they do not reserve fixed capacities. `-f` replaces the
-old filesystem, and `-K` skips discard commands over the HSS USB connection:
+Check the reported identity, capacity, and partition boundaries. The first
+version supports the existing three-partition GPT layout. It never repartitions
+or chooses a root partition automatically.
+
+### 2. Build and export your installation
+
+Enable the [bootloader module](#enable-the-module) in your local configuration,
+using the measured memory layout, FAT UUID, and U-Boot MMC partition. Configure
+your SSH public key and password-file destination as described above.
 
 ```sh
-sudo mkfs.btrfs -f -K -L nixos "$target_root_partition"
-sudo mkdir -p "$target_mount"
-sudo mount -t btrfs -o subvolid=5 "$target_root_partition" "$target_mount"
-sudo btrfs subvolume create "$target_mount/@root"
-sudo btrfs subvolume create "$target_mount/@nix"
-sudo btrfs subvolume create "$target_mount/@home"
-sudo chmod 0755 "$target_mount/@root" "$target_mount/@nix" "$target_mount/@home"
-sudo umount "$target_mount"
-sudo mount -t btrfs -o subvol=@root,noatime,compress=zstd:3 "$target_root_partition" "$target_mount"
-sudo mkdir -p "$target_mount/nix" "$target_mount/home"
-sudo mount -t btrfs -o subvol=@nix,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/nix"
-sudo mount -t btrfs -o subvol=@home,noatime,compress=zstd:3 "$target_root_partition" "$target_mount/home"
+nix build --impure --file tools/deployment.nix --argstr repo "$PWD" \
+  --argstr module "$PWD/local/deployment.nix" install-spec -o result-install-spec -L
+nix run .#installer -- export --spec result-install-spec --output artifacts/install-bundle
 ```
 
-For **either profile**, mount the existing firmware filesystem:
+For Btrfs, add `--argstr configuration beaglev-fire-btrfs-cross` to the build
+command. A downstream flake can instead build its configuration's
+`config.system.build.beaglevFireInstallSpec`.
+
+The bundle contains the registered system's export, matching FIT, board settings,
+and checksums. It contains no password hash or private key. Use a new output
+directory for each export. Checksums detect corruption; obtain bundles from a
+trusted build source. The installer verifies the FIT against the completed system
+and the supplied memory ranges, but cannot detect an omitted firmware reservation.
+
+### 3. Back up and review the installation plan
+
+Choose a new backup directory and plan filename. The backup reads the complete
+HSS-visible eMMC user area, then verifies it against a second full device read.
+Keep these private: they contain the existing system and user data.
 
 ```sh
-sudo mkdir -p "$target_mount/boot/firmware"
-sudo mount "$target_firmware_partition" "$target_mount/boot/firmware"
+nix run .#installer -- backup --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
+  --output artifacts/pre-install-backup
+nix run .#installer -- plan --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
+  --backup artifacts/pre-install-backup --bundle artifacts/install-bundle \
+  --output artifacts/install-plan.json
 ```
 
-Proceed only if formatting and all mounts succeeded. Install the built system:
+Read the plan before proceeding. It identifies the device, root filesystem to
+erase, preserved files, and exact system to install. Replacing managed NixOS
+also verifies ownership of the old boot files. Unknown or modified boot files
+stop installation; they are never deleted to make space.
+
+### 4. Install and verify
+
+Set `password_hash_file` to the protected hash file prepared earlier, outside
+this repository. The plan and all inputs are rechecked before formatting.
 
 ```sh
-sudo "$(command -v nixos-install)" --root "$target_mount" \
-  --system "$(readlink -f result-system)" \
-  --no-bootloader --no-root-password --no-channel-copy
+nix run .#installer -- install --plan artifacts/install-plan.json \
+  --confirm-device "$serial" --password-hash-file "$password_hash_file"
 ```
 
-Using the development shell's absolute executable path avoids sudo selecting a
-different installer. These options install the prebuilt closure and system
-profile without installing a bootloader, prompting for a root password, or
-copying a Nix channel. This path works from the x86 workstation without running
-RISC-V target executables. A plain copy of `/nix/store` is not a substitute:
-the target store database must also be populated.
+The installer formats the selected root, registers the closure, provisions the
+password hash and fresh SSH host key, and initializes managed boot. It checks
+target contents and preserved files, then unmounts everything before reporting
+success. Save the printed SSH host fingerprint and public key for verification
+when connecting; do not blindly replace an old known-host record.
 
-After installation succeeds, provision the account hash and boot bundle:
-
-```sh
-sudo install -d -m 0700 "$target_mount/var/lib/nixos/secrets"
-sudo install -m 0600 "$password_hash_file" \
-  "$target_mount/var/lib/nixos/secrets/nixos-password"
-sudo install -m 0644 result-fit/beaglev_fire-nixos.itb \
-  result-fit/nixos_boot.cmd result-fit/nixos_boot.scr result-fit/manifest.json \
-  "$target_mount/boot/firmware/"
-```
-
-The new files sit alongside the vendor files. Do not replace the vendor
-`boot.scr`. For remote validation, provision a fresh SSH **host key** on the
-mounted target and save its public key in a separate workstation `known_hosts`
-file before first boot. The host key identifies the board; it is different from
-your client key. Use strict host-key checking and preserve the old Debian
-host-key record for recovery. Never copy your client private key to the board.
-
-### 5. Verify the installation and release storage
-
-On the **workstation**, check the installed system profile and Nix store
-registration, free space, hash-file permissions, and boot-artifact checksums.
-Compare existing firmware files with their backup checksums. Confirm that the
-root label is `nixos` and no second attached filesystem uses that label.
-
-After those checks pass, flush pending writes and unmount in this order:
-
-```sh
-sync
-sudo umount "$target_mount/boot/firmware"
-```
-
-For Btrfs, also unmount `"$target_mount/home"` and `"$target_mount/nix"` before
-unmounting the root. Then, for either profile:
-
-```sh
-sudo umount "$target_mount"
-```
-
-Both unmounts must succeed. Then exit **HSS USB storage mode** with Ctrl-C on
-serial. The workstation must release the eMMC before the board boots from it.
+If interrupted, keep the plan, its journal, bundle, and backup. `resume` uses the
+same arguments as `install` and never automatically repeats an ambiguous format.
+If it reports interrupted formatting, use backup restoration and a new plan.
+For a completed installation before its first boot,
+`verify --plan ... --confirm-device ...` repeats offline checks without writing
+the target. After booting, use the running-system checks below.
 
 ## Boot and verify
 
-### Select the NixOS script
+### Start the managed installation
 
-At the **HSS prompt**, enter `boot`, then interrupt U-Boot's automatic boot at
-its prompt. At **U-Boot**, enter the three `setenv` commands printed by the
-memory checker. They set `nixos_fit_addr`, `nixos_fdt_size`, and
-`nixos_script_addr`.
+After the workstation reports that all mounts are released, leave HSS USB
+storage mode with Ctrl-C and boot from eMMC (`mmc`, then `boot`). With the tested
+vendor boot order, U-Boot loads the managed `boot.scr.uimg` automatically. Capture
+the serial log and verify that it selects the expected system.
 
-Next set the verified MMC device and partition. The following `0:2` means MMC
-device 0, partition 2; it is the value observed on the tested board. Use it only
-after confirming your board matches:
-
-```text
-setenv nixos_bootpart 0:2
-load mmc ${nixos_bootpart} ${nixos_script_addr} nixos_boot.scr
-source ${nixos_script_addr}
-```
-
-Run `source` only after the script loads successfully. Expect FIT hash checks,
-Linux startup messages, NixOS activation, and a serial login prompt. Save the
-complete serial log, including firmware identification and any errors.
-
-Do not run `saveenv` or replace `boot.scr` for this procedure. Until you enable
-the [generation manager](#manage-boot-generations), each reboot requires manual
-selection and each system update needs a matching boot bundle copied to FAT.
+The initial generation is selected but **unconfirmed**. There is no known-good
+NixOS recovery generation yet. Do not run `saveenv` or replace vendor boot files.
+If boot fails, use serial/HSS and the verified backup.
 
 ### Verify the running system
 
@@ -587,18 +475,27 @@ Check the following:
 - The kernel is `6.12.48-linux4microchip+fpga-2025.10-nixos`, and both system
   links match the `system` field in your FIT manifest.
 - The command line has the matching `init=` argument and no old Debian root
-  setting. The expected ext4 root and FAT firmware filesystems are mounted.
+  setting. The selected ext4 or Btrfs root and FAT firmware filesystems are mounted.
 - systemd reports `running` with no failed units. HTTPS and Nix store access work.
 - Serial output shows successful overlay application and startup. Ethernet has
   the expected MAC address, DHCP address, and route (`ip address`, `ip route`).
 - SSH uses your key, root/password SSH login is disabled, and sudo requires the
-  password you provisioned. Inspect firewall rules with `sudo nft list ruleset`.
+  password you provisioned unless you enabled the private development rule. Inspect
+  firewall rules with `sudo nft list ruleset`.
 
 Use `sudo journalctl -b` to investigate errors, and compare them with the
 [known limitations](#known-runtime-limitations).
 
-Reboot with `sudo reboot`, select the same FIT again over serial, and repeat
-these checks before enabling generation management.
+For Btrfs, also run the [filesystem runtime checks](#what-the-build-checks-cover).
+After validating the first boot, confirm it on **board Linux**:
+
+```sh
+sudo beaglev-fire-boot mark-good
+sudo beaglev-fire-boot status
+```
+
+This creates the confirmed recovery path and permits subsequent updates.
+The workstation installer does not require a separate adoption step.
 
 ## Manage boot generations
 
@@ -607,8 +504,9 @@ board. A **default** generation starts on the next normal boot. A **confirmed**
 generation is one that an administrator has checked and marked as good. These
 may be different systems while you test an update.
 
-The module is disabled by default. Start with a working manual installation,
-keep its workstation build outputs and eMMC backup, then follow the steps below.
+The module is disabled by default. For a fresh installation, enable it before
+exporting the installation bundle. Keep the workstation build outputs and eMMC
+backup while testing updates.
 The manager does not reflash firmware or resize partitions.
 
 ### Enable the module
@@ -644,8 +542,8 @@ memory map without checking it.
 The module rejects NixOS specialisations and initrd secrets, which this initial
 generation format does not support. The optional private development sudo rule
 does not change the bootloader's checks or the public profile defaults.
-The installer uses tools built for RISC-V and runs on the board, even when the
-system itself was cross-compiled on the workstation.
+The generation-update hook runs on the RISC-V board, even for cross-built
+systems. The fresh-install tool runs separately on the x86 workstation.
 
 ### Transfer a completed system
 
@@ -674,7 +572,10 @@ sender. Passwords and private keys are not part of this archive. Keep the
 workstation `result-update` link until deployment is finished so its closure
 remains protected from workstation garbage collection.
 
-### Adopt the existing installation once
+### Adopt a legacy manual installation once
+
+Skip this section for systems installed with `beaglev-fire-installer`. It applies
+only to older manually copied FIT installations.
 
 Before the first managed update, use the newly imported tool to adopt the
 currently running manual installation. On **board Linux**, in the same shell:
@@ -825,21 +726,24 @@ recovery files or root filesystem are unusable.
 
 ### Restore the previous installation
 
-If NixOS fails to start, save the serial log, reset into **HSS**, and export eMMC
-again with `mmc` and `usbdmsc`. On the **workstation**, identify the same device
-and unmount any automatically mounted partitions before restoring data.
+Enter HSS USB storage mode and verify the same device identity again. On the
+**workstation**, restore the matching root and FAT contents from the backup:
 
-Restore the recorded root partition from the full raw backup using its saved
-sector offset and length, if restoring only the original root is intended. Restore the entire
-verified image to the same identified device only when complete restoration is
-intended; that also restores the partition table and FAT contents to their
-backup state. Derive offsets and lengths from the saved partition table rather
-than guessing them from another board.
+```sh
+nix run .#installer -- restore --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
+  --backup artifacts/pre-install-backup --confirm-device "$serial"
+```
 
-Verify hashes, sync, unmount, and leave USB storage mode before booting the
-original vendor script. The vendor FIT remains on the FAT partition, but it
-cannot restore the Debian root that was overwritten. Keep the raw backup until
-installation, recovery, and generation management are proven.
+Restoration verifies the backup, requires unchanged partition boundaries and
+protected boot payload, and checks both restored partitions after writing. It
+leaves GPT and other partitions untouched. Wait for success before leaving USB
+storage mode and booting. Use the restored system's original SSH host key.
+
+`nix build .#recovery-kit` provides the same host tool plus the existing BusyBox
+diagnostic FIT under `result/diagnostics/`. The diagnostic environment does not
+restore data or replace HSS. This kit is a Nix package for the workstation, not a
+whole-device image or a standalone bootable installer.
 
 ### Known runtime limitations
 
