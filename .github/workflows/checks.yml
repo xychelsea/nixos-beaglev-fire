@@ -33,7 +33,19 @@ jobs:
       - name: Evaluate and run fast regression tests
         run: |
           mkdir -p artifacts/ci
+          nix --version > artifacts/ci/nix-version.txt
           bash tests/ci-fast.sh 2>&1 | tee artifacts/ci/checks.log
+      - name: Report failed check context
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          log = Path("artifacts/ci/checks.log")
+          if log.exists():
+              context = "\n".join(log.read_text(errors="replace").splitlines()[-80:])[-12000:]
+              context = context.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print("::error title=Fast check failure context::" + context)
+          PY
       - name: Save check logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
