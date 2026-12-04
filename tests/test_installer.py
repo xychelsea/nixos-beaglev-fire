@@ -149,6 +149,16 @@ class InstallerTests(unittest.TestCase):
                 i.audit_fat(storage, specification()['bootSettings'])
         self.assertEqual(foreign.read_bytes(), b'foreign bootstrap')
 
+    def test_unowned_empty_namespace_is_rejected_before_installation(self):
+        fat = self.base / 'fat'
+        (fat / 'nixos/foreign').mkdir(parents=True)
+        storage = Storage('/dev/disk/by-id/fixture', 'root', 'fat')
+        storage.nodes = {'fat': 'unused'}
+        with patch.object(i, 'mounted', return_value=nullcontext(fat)):
+            with self.assertRaisesRegex(ValueError, 'Unknown boot ownership'):
+                i.audit_fat(storage, specification()['bootSettings'])
+        self.assertTrue((fat / 'nixos/foreign').is_dir())
+
     def test_interrupted_format_and_invalid_journal_never_write_target(self):
         installation = i.Installation.__new__(i.Installation)
         installation.path = self.base / 'plan.json'

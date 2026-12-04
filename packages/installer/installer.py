@@ -161,7 +161,8 @@ def audit_fat(storage, settings):
     with mounted(storage.nodes[storage.fat_uuid], "vfat", "ro") as fat:
         files = tree_hashes(fat)
         if "nixos/.owner" not in files:
-            if any(n.startswith("nixos/") or n in ("boot.scr.uimg", "beaglev_fire-nixos.itb", "manifest.json", "nixos_boot.scr", "nixos_boot.cmd") for n in files):
+            reserved = ("nixos", "boot.scr.uimg", "beaglev_fire-nixos.itb", "manifest.json", "nixos_boot.scr", "nixos_boot.cmd")
+            if any((fat / name).exists() for name in reserved):
                 raise ValueError("Unknown boot ownership; reconcile existing NixOS files explicitly")
             return {"managed": {}, "preserved": files}
         profile = probe(storage.nodes[storage.root_uuid], "TYPE")
