@@ -315,9 +315,10 @@ memory placement, and generation management. These checks do not replace a
 physical boot test. Do not suppress missing-module failures to proceed.
 
 GitHub Actions runs fast checks on pushes and pull requests. The **Full cross
-build** workflow is started manually from Actions; it also builds the reference
-system and diagnostic image and runs the disposable FAT test. Logs and manifests
-are saved as workflow artifacts. Neither workflow accesses a physical board.
+build** workflow is started manually from Actions. It builds both reference
+systems and the recovery tools, then tests generation management, Btrfs, and
+installation/restoration on disposable disks. Logs and manifests are saved as
+workflow artifacts. Neither workflow accesses a physical board.
 
 ## Install on eMMC
 

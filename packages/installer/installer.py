@@ -392,7 +392,9 @@ class Installation:
         source = nullcontext() if verify_only else trusted_source(self.spec, self.bundle)
         with source, s.locked(), self.path.with_name(self.path.name + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            backup = s.validate_backup(p["backup"], current=not (resume or verify_only))
+            # The prepared phase checks the full device immediately before
+            # formatting. Do not read the entire HSS device twice in one run.
+            backup = s.validate_backup(p["backup"])
             if self.journal_path.exists():
                 if not (resume or verify_only):
                     raise ValueError("Installation already started; use resume or verify")
