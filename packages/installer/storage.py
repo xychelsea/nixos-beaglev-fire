@@ -250,15 +250,24 @@ class Storage:
             raise ValueError("Backup no longer matches the offline device; take a fresh backup")
         return record
 
-    def restore(self, directory, confirm):
+    def restore(self, directory, confirm, *, resume=False):
         record = self.validate_backup(directory)
         if confirm != record["identity"]["serial"]:
             raise ValueError("Confirmation must match the recorded device serial")
         self.recheck(record["identity"])
         for uuid in (self.root_uuid, self.fat_uuid):
             offset, length = self.region(uuid)
+            expected = checksum(Path(directory) / "emmc.img", offset, length)
+            label = "root" if uuid == self.root_uuid else "FAT"
+            if resume:
+                print(f"Verifying existing {label} partition before resuming restoration.", flush=True)
+                if checksum(self.nodes[uuid], 0, length) == expected:
+                    print(f"{label} partition already matches the backup; no rewrite needed.", flush=True)
+                    continue
+            print(f"Restoring {label} partition.", flush=True)
             copy_range(Path(directory) / "emmc.img", self.nodes[uuid], offset, length)
-            if checksum(self.nodes[uuid], 0, length) != checksum(Path(directory) / "emmc.img", offset, length):
+            print(f"Verifying restored {label} partition.", flush=True)
+            if checksum(self.nodes[uuid], 0, length) != expected:
                 raise ValueError("Restored partition read-back mismatch")
         run("blockdev", "--flushbufs", self.device)
         if self.protected() != record["protected"]:

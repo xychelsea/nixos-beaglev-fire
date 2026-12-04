@@ -469,6 +469,7 @@ def main():
             sub.add_argument("--bundle", required=True)
         if action == "restore":
             sub.add_argument("--confirm-device", required=True)
+            sub.add_argument("--resume", action="store_true", help="Verify and skip partitions already restored")
     for action in ("install", "resume", "verify"):
         sub = commands.add_parser(action)
         sub.add_argument("--plan", required=True)
@@ -495,7 +496,7 @@ def main():
                 elif args.action == "plan":
                     make_plan(storage, args.bundle, args.backup, args.output)
                 else:
-                    storage.restore(args.backup, args.confirm_device)
+                    storage.restore(args.backup, args.confirm_device, resume=args.resume)
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"beaglev-fire-installer: {error}\n")
 

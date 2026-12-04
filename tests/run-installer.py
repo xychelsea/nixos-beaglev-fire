@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'packages/installer'))
 from installer import Installation, export_bundle, make_plan, root_mount
-from storage import Storage, checksum, mounted, output, probe, read_json, run
+from storage import Storage, checksum, copy_range, mounted, output, probe, read_json, run
 
 
 def check_profile(spec_path, profile, base):
@@ -84,12 +84,29 @@ def check_profile(spec_path, profile, base):
         audit = audit_fat(storage, read_json(spec_path)['bootSettings'])
         assert set(audit['preserved']) == {'boot.scr', 'recovery.scr', 'default-cape.dtbo'}
         assert len(audit['managed']) == 8
-        with storage.locked():
-            storage.restore(backup, identity['serial'])
+        # Simulate a shutdown after the root write, before restoring FAT.
+        def interrupted_copy(source, destination, *args):
+            if Path(destination) == fat:
+                raise RuntimeError('injected restoration interruption')
+            return copy_range(source, destination, *args)
+        with storage.locked(), patch('storage.copy_range', side_effect=interrupted_copy):
+            try:
+                storage.restore(backup, identity['serial'])
+            except RuntimeError as error:
+                assert str(error) == 'injected restoration interruption'
+            else:
+                raise AssertionError('Restoration fault was not injected')
+        def resumed_copy(source, destination, *args):
+            assert Path(destination) != root, 'resume rewrote the already restored root'
+            return copy_range(source, destination, *args)
+        with storage.locked(), patch('storage.copy_range', side_effect=resumed_copy):
+            storage.restore(backup, identity['serial'], resume=True)
         assert checksum(image) == read_json(backup / 'backup.json')['imageSha256']
+        with storage.locked(), patch('storage.copy_range', side_effect=AssertionError('rewrote a fully restored disk')):
+            storage.restore(backup, identity['serial'], resume=True)
         with mounted(root, 'ext4', 'ro,noload') as mount:
             assert (mount / 'original-root').read_text() == 'restore must recover this filesystem'
-        print(f'{profile}: fresh installation, interrupted resume, read-only verification, ownership audit and exact restoration passed.', flush=True)
+        print(f'{profile}: fresh installation, interrupted install/restore resume, read-only verification, ownership audit and exact restoration passed.', flush=True)
     finally:
         run('losetup', '--detach', loop)
 

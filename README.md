@@ -741,6 +741,10 @@ protected boot payload, and checks both restored partitions after writing. It
 leaves GPT and other partitions untouched. Wait for success before leaving USB
 storage mode and booting. Use the restored system's original SSH host key.
 
+If restoration is interrupted, repeat the same command with `--resume`. It
+verifies each partition against the backup and rewrites only partitions that
+still differ. Keep the board in HSS USB storage mode until verification succeeds.
+
 `nix build .#recovery-kit` provides the same host tool plus the existing BusyBox
 diagnostic FIT under `result/diagnostics/`. The diagnostic environment does not
 restore data or replace HSS. This kit is a Nix package for the workstation, not a
