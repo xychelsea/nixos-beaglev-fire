@@ -459,6 +459,9 @@ def main():
     export = commands.add_parser("export", help="Export a trusted completed system and matching FIT")
     export.add_argument("--spec", required=True)
     export.add_argument("--output", required=True)
+    update = commands.add_parser("export-update", help="Export a completed lifecycle system for an existing installation")
+    update.add_argument("--system", required=True)
+    update.add_argument("--output", required=True)
     for action in ("inspect", "backup", "plan", "restore"):
         sub = commands.add_parser(action)
         sub.add_argument("--device", required=True)
@@ -482,12 +485,14 @@ def main():
         if action != "verify":
             sub.add_argument("--password-hash-file", required=True)
     args = parser.parse_args()
-    if args.action != "export" and os.geteuid() != 0:
+    if args.action not in ("export", "export-update") and os.geteuid() != 0:
         os.execvp("sudo", ["sudo", "-n", "env", "PATH=" + os.environ["PATH"], sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
     os.umask(0o077)
     try:
         if args.action == "export":
             export_bundle(args.spec, args.output)
+        elif args.action == "export-update":
+            export_system.export_update(args.system, args.output)
         elif args.action in ("install", "resume", "verify"):
             Installation(args.plan).execute(getattr(args, "password_hash_file", None), args.confirm_device,
                                            resume=args.action == "resume", verify_only=args.action == "verify")

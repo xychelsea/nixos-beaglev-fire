@@ -7,5 +7,6 @@ pkgs.runCommand "beaglev-fire-installer-tests" {
   cp -r ${./.} tests
   chmod -R u+w packages tools tests
   python3 -m unittest discover -s tests -p test_installer.py -v
+  python3 -m unittest discover -s tests -p test_release.py -v
   touch $out
 ''

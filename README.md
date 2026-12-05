@@ -19,6 +19,7 @@ project keeps the existing vendor firmware and FPGA configuration.
 - [Current status and hardware](#current-status-and-hardware)
 - [Prerequisites and terminology](#prerequisites-and-terminology)
 - [How boot works](#how-boot-works)
+- [Start from a release](#start-from-a-release)
 - [Build and configure](#build-and-configure)
 - [Install on eMMC](#install-on-emmc)
 - [Boot and verify](#boot-and-verify)
@@ -103,6 +104,82 @@ the kernel, processed device tree, and compressed initramfs. It does not contain
 the complete root filesystem. Install the exact matching closure and register
 it in the target Nix store before booting.
 
+## Start from a release
+
+The first release is being prepared as **`v0.4.0-alpha.1`**. Until it is
+published, use the exact candidate commit supplied with its test results.
+Support covers an x86-64 Linux workstation with Nix, the firmware listed in
+[Tested baseline](#tested-baseline), and the existing three-partition eMMC layout.
+Only one physical board has been validated. Firmware replacement, encryption,
+custom partition layouts, and automatic recovery from a hung kernel are outside
+this release.
+
+On the **workstation**, create your own configuration repository:
+
+```sh
+revision=REPLACE_WITH_FULL_RELEASE_COMMIT
+bsp="github:xychelsea/nixos-beaglev-fire/$revision"
+mkdir my-beaglev-fire
+cd my-beaglev-fire
+git init
+nix flake init --template "$bsp#installer"
+```
+
+In `flake.nix`, set `inputs.beaglev-fire.url` to that same revision-qualified
+URL. Keep `nixpkgs.follows` unchanged. Fill in `board-settings.nix` using your SSH
+public key, verified FAT UUID and U-Boot partition, and measured memory layout.
+The template refuses to build with unfilled settings. See
+[Inspect the board](#1-inspect-the-board-and-its-boot-settings) for measurements.
+For Btrfs, replace `nixosModules.minimal` with `nixosModules.btrfs` in the flake.
+
+The optional public binary cache supplies shared builds, including the kernel.
+Enabling it means trusting this project's signed build outputs. Configure it
+on the workstation, with administrator help if required:
+
+```sh
+nix shell --inputs-from "$bsp" nixpkgs#cachix --command cachix use nixos-beaglev-fire
+```
+
+The public signing key is
+`nixos-beaglev-fire.cachix.org-1:CxnMtwcWTw/b36Es6qZYmYDu4bX+ji4cPMNqGpVwdXI=`.
+No cache login is needed to download public builds. Without the cache, Nix
+builds missing packages locally; your customized configuration still needs a
+small build even when shared dependencies are cached.
+
+After completing the board settings and memory map:
+
+```sh
+git add flake.nix configuration.nix board-settings.nix memory-layout.json .gitignore
+nix flake lock
+git add flake.lock
+nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.beaglevFireInstallSpec -o result-install-spec
+nix run "$bsp#installer" -- export --spec result-install-spec --output artifacts/install-bundle
+```
+
+Keep passwords, hashes, and private keys outside this repository. Follow
+[Install on eMMC](#install-on-emmc) for backup, plan review, installation, and
+first-boot confirmation. From your configuration directory, use
+`nix run "$bsp#installer"` wherever those instructions say `nix run .#installer`.
+You already built the installation specification, so the deployment-helper
+build in installation step 2 is unnecessary.
+
+To update later, read the new release notes, change the BSP revision in
+`flake.nix`, update `bsp` to the same URL, run `nix flake update beaglev-fire`,
+and review and commit the lock-file change. Build and export the update:
+
+```sh
+nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel -o result-update
+nix run "$bsp#installer" -- export-update --system result-update --output artifacts/update-a
+```
+
+Use a new export directory for each update. Follow
+[Transfer a completed system](#transfer-a-completed-system) from its transfer
+step, then [Install an update](#install-boot-and-confirm-an-update). Reboot and check the running
+system before `mark-good`. Keep your previous generation until the new one is
+confirmed; [rollback](#select-a-previous-generation) does not need a local
+configuration on the board. The installed configuration remains owned by your
+repository, so routine upgrades do not require reinstalling the board.
+
 ## Build and configure
 
 ### Enter the development shell
@@ -131,6 +208,7 @@ It creates a `nixos` administrator account but ships without credentials.
 | `nixosModules.btrfs` | Alternative reference policy with compressed root, Nix, and home subvolumes. |
 | `overlays.default` | Adds `pkgs.beaglevFire` board packages to a Nixpkgs package set. |
 | `templates.default` | Starting flake for a separate BeagleV Fire configuration repository. |
+| `templates.installer` | Installation-ready structure with required owner-supplied board settings. |
 | `nixosConfigurations.beaglev-fire` | Reference system for a native RISC-V build. |
 | `nixosConfigurations.beaglev-fire-cross` | Reference system built on x86-64 for RISC-V. |
 | `nixosConfigurations.beaglev-fire-btrfs` / `beaglev-fire-btrfs-cross` | Btrfs reference systems for native / x86 cross builds. |
@@ -558,7 +636,7 @@ On the **workstation**, build and export your lifecycle-enabled configuration:
 ```sh
 nix build --impure --file tools/deployment.nix --argstr repo "$PWD" \
   --argstr module "$PWD/local/deployment.nix" system -o result-update -L
-python3 tools/export-system.py result-update artifacts/update-a
+nix run .#installer -- export-update --system result-update --output artifacts/update-a
 ```
 
 Choose a new export directory for each update. It contains a complete store

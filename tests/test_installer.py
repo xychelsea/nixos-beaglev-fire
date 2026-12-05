@@ -50,6 +50,20 @@ class InstallerTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
 
+    def test_update_export_does_not_request_root(self):
+        with patch.object(sys, 'argv', ['installer', 'export-update', '--system', 'system', '--output', 'destination']), \
+                patch.object(i.os, 'geteuid', return_value=1000), \
+                patch.object(i.os, 'execvp', side_effect=AssertionError('export requested sudo')), \
+                patch.object(i.export_system, 'export_update') as export:
+            i.main()
+        export.assert_called_once_with('system', 'destination')
+
+    def test_update_export_rejects_non_system_before_creating_destination(self):
+        destination = self.base / 'export'
+        with self.assertRaisesRegex(ValueError, 'completed NixOS system'):
+            i.export_system.export_update(self.base, destination)
+        self.assertFalse(destination.exists())
+
     def test_target_absolute_symlinks_stay_inside_target(self):
         root = self.base / "target"
         (root / "nix/store/object").mkdir(parents=True)

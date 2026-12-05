@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'packages/installer'))
-from installer import Installation, export_bundle, make_plan, root_mount
+from installer import Installation, export_bundle, export_system, make_plan, root_mount
 from storage import Storage, checksum, copy_range, mounted, output, probe, read_json, run
 
 
@@ -47,6 +47,17 @@ def check_profile(spec_path, profile, base):
             storage.backup(backup)
         bundle = base / 'bundle'
         export_bundle(spec_path, bundle)
+        update = base / 'update'
+        export_system.export_update(read_json(spec_path)['system'], update)
+        run('sha256sum', '-c', 'SHA256SUMS', cwd=update)
+        assert (update / 'system-path').read_text().strip() == read_json(spec_path)['system']
+        assert checksum(update / 'system.closure') == checksum(bundle / 'system.closure')
+        try:
+            export_system.export_update(read_json(spec_path)['system'], update)
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError('Update export overwrote an existing destination')
         plan = base / 'plan.json'
         with storage.locked():
             make_plan(storage, bundle, backup, base / 'fresh-plan.json')

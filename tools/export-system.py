@@ -18,26 +18,34 @@ def export_closure(system, archive):
     return closure
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("system", type=Path)
-    parser.add_argument("destination", type=Path)
-    args = parser.parse_args()
-    system = args.system.resolve(strict=True)
+def export_update(system, destination):
+    system = Path(system).resolve(strict=True)
+    destination = Path(destination)
     if system.parent != Path("/nix/store") or not (system / "sw/bin/beaglev-fire-boot").is_file():
-        parser.error("Expected a completed NixOS system with the lifecycle module enabled")
-    args.destination.mkdir(parents=True, exist_ok=False)
-    archive = args.destination / "system.closure"
+        raise ValueError("Expected a completed NixOS system with the lifecycle module enabled")
+    destination.mkdir(parents=True, exist_ok=False, mode=0o700)
+    archive = destination / "system.closure"
     export_closure(system, archive)
-    record = args.destination / "system-path"
+    record = destination / "system-path"
     record.write_text(str(system) + "\n")
     lines = []
     for path in (archive, record):
         with path.open("rb") as stream:
             checksum = hashlib.file_digest(stream, "sha256").hexdigest()
         lines.append(f"{checksum}  {path.name}\n")
-    (args.destination / "SHA256SUMS").write_text("".join(lines))
-    print(f"Exported {system} to {args.destination}")
+    (destination / "SHA256SUMS").write_text("".join(lines))
+    print(f"Exported {system} to {destination}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("system", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    try:
+        export_update(args.system, args.destination)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Export failed: {error}\n")
 
 
 if __name__ == "__main__":

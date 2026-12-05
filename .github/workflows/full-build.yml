@@ -1,7 +1,21 @@
 name: Full cross build
 
+# Candidate preparation (maintainers only):
+# gh workflow run full-build.yml --ref release-preparation -f prepare_release=true
+# Download full-build-evidence and release-candidate from that exact run.
+# Validate in a fresh tests/clean-room.nix VM using tests/clean-room.sh, then run
+# the documented board update/rollback/recovery cycle. Record their commit SHA.
+# Attach those reports and SHA256SUMS to a draft prerelease targeting that SHA.
+# Do not merge, push a tag, or publish as part of preparation. If the source
+# changes, repeat validation for the new SHA before replacing draft assets.
+
 on:
   workflow_dispatch:
+    inputs:
+      prepare_release:
+        description: "After all tests pass, upload public candidate outputs and create release evidence (no tag or release publication)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +52,17 @@ jobs:
           nix --version > artifacts/ci/nix-version.txt
           df -h > artifacts/ci/disk-before.txt
           free -h > artifacts/ci/memory-before.txt
+      - name: Configure public binary cache (read only)
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          cache = json.loads(Path("release/config.json").read_text())["cache"]
+          path = Path.home() / ".config/nix/nix.conf"
+          path.parent.mkdir(parents=True, exist_ok=True)
+          with path.open("a") as stream:
+              stream.write(f'\nextra-substituters = {cache["url"]}\nextra-trusted-public-keys = {cache["publicKey"]}\n')
+          PY
       - name: Run all checks, including kernel and BTF validation
         run: nix flake check -L 2>&1 | tee artifacts/ci/full-checks.log
       - name: Build both reference systems and the diagnostic image
@@ -70,6 +95,24 @@ jobs:
         run: |
           nix build .#installer .#recovery-kit -o result-installer-tools
           readlink -f result-installer-tools result-installer-tools-1 >> artifacts/ci/outputs.txt
+      - name: Prepare exact-commit candidate metadata
+        if: inputs.prepare_release
+        run: python3 tools/release.py prepare --output artifacts/release
+      - name: Upload and retain public candidate outputs
+        if: inputs.prepare_release
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          test -n "$CACHIX_AUTH_TOKEN" || { echo 'Configure the cache-scoped CACHIX_AUTH_TOKEN repository secret.' >&2; exit 1; }
+          nix shell --inputs-from . nixpkgs#cachix --command python3 tools/release.py push --output artifacts/release
+      - name: Save candidate assets
+        if: inputs.prepare_release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-candidate
+          path: artifacts/release/
+          if-no-files-found: error
+          retention-days: 90
       - name: Record final runner capacity
         if: always()
         run: |
