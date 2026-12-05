@@ -220,9 +220,9 @@ def trusted_source(spec, bundle):
         yield
 
 
-def make_plan(storage, bundle, backup, destination):
+def make_plan(storage, bundle, backup, destination, *, reuse_backup=False):
     spec, bundle_hash = verify_bundle(bundle)
-    record = storage.validate_backup(backup, current=True)
+    record = storage.validate_backup(backup, current=not reuse_backup)
     if probe(storage.nodes[storage.root_uuid], "TYPE") not in ("ext4", "btrfs"):
         raise ValueError("Select the existing ext4 or Btrfs root partition, not the boot payload")
     if storage.record["firmwareUUID"].lower() != spec["bootSettings"]["firmwareUUID"].lower():
@@ -248,6 +248,7 @@ def make_plan(storage, bundle, backup, destination):
     plan = {"version": VERSION, "device": str(storage.device), "identity": storage.record,
             "bundle": str(Path(bundle).resolve()), "bundleSha256": bundle_hash,
             "backup": str(Path(backup).resolve()), "backupSha256": checksum(Path(backup) / "backup.json"),
+            "reuseBackup": reuse_backup,
             "profile": validate_spec(spec), "newRootUUID": str(uuid.uuid4()), "ownership": ownership,
             "erases": "Only the selected root filesystem; verified BSP-owned boot files are replaced",
             "preserves": "GPT, other partitions, vendor FAT files, and eMMC boot0/boot1"}
@@ -266,6 +267,8 @@ class Installation:
         p = self.plan
         if p["version"] != VERSION or p["identity"]["testOnly"] != test_image:
             raise ValueError("Unsupported plan or test-only device")
+        if not isinstance(p.get("reuseBackup", False), bool):
+            raise ValueError("Invalid backup reuse setting")
         self.storage = Storage(p["device"], p["identity"]["rootPartuuid"], p["identity"]["firmwarePartuuid"], test_image=test_image)
         self.bundle = Path(p["bundle"])
         self.spec, bundle_hash = verify_bundle(self.bundle)
@@ -415,7 +418,7 @@ class Installation:
                 self.journal = {"version": VERSION, "planSha256": checksum(self.path), "phase": "prepared"}
                 self.checkpoint("prepared")
             if self.journal["phase"] == "prepared":
-                s.validate_backup(p["backup"], current=True)
+                s.validate_backup(p["backup"], current=not p.get("reuseBackup", False))
                 if audit_fat(s, self.spec["bootSettings"]) != p["ownership"]:
                     raise ValueError("Boot ownership differs from the reviewed plan")
                 s.recheck(p["identity"])
@@ -467,6 +470,8 @@ def main():
             sub.add_argument("--backup", required=True)
         if action == "plan":
             sub.add_argument("--bundle", required=True)
+            sub.add_argument("--reuse-backup", action="store_true",
+                             help="Use an existing verified recovery point even if root contents changed")
         if action == "restore":
             sub.add_argument("--confirm-device", required=True)
             sub.add_argument("--resume", action="store_true", help="Verify and skip partitions already restored")
@@ -494,7 +499,7 @@ def main():
                 elif args.action == "backup":
                     storage.backup(args.output)
                 elif args.action == "plan":
-                    make_plan(storage, args.bundle, args.backup, args.output)
+                    make_plan(storage, args.bundle, args.backup, args.output, reuse_backup=args.reuse_backup)
                 else:
                     storage.restore(args.backup, args.confirm_device, resume=args.resume)
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.CalledProcessError) as error:

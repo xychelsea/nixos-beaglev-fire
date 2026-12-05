@@ -49,7 +49,19 @@ def check_profile(spec_path, profile, base):
         export_bundle(spec_path, bundle)
         plan = base / 'plan.json'
         with storage.locked():
-            make_plan(storage, bundle, backup, plan)
+            make_plan(storage, bundle, backup, base / 'fresh-plan.json')
+        # An older recovery point requires an explicit choice, retained in the plan.
+        with mounted(root, 'ext4', 'defaults') as mount:
+            (mount / 'original-root').write_text('newer data deliberately excluded from the recovery point')
+        with storage.locked():
+            try:
+                make_plan(storage, bundle, backup, plan)
+            except ValueError as error:
+                assert 'Backup no longer matches' in str(error)
+            else:
+                raise AssertionError('Stale backup accepted without an explicit choice')
+            make_plan(storage, bundle, backup, plan, reuse_backup=True)
+        assert read_json(plan)['reuseBackup'] is True
         password = base / 'password'
         password.write_bytes(b'$6$installer-test$' + b'x' * 86 + b'\n')
         password.chmod(0o600)

@@ -417,6 +417,11 @@ erase, preserved files, and exact system to install. Replacing managed NixOS
 also verifies ownership of the old boot files. Unknown or modified boot files
 stop installation; they are never deleted to make space.
 
+To deliberately reuse an existing verified backup, add `--reuse-backup` to
+`plan`. The plan records this choice. Changes made to the root filesystem since
+that backup will not be recoverable from it. Device identity, protected firmware,
+boot-file ownership, and capacity checks still apply.
+
 ### 4. Install and verify
 
 Set `password_hash_file` to the protected hash file prepared earlier, outside
