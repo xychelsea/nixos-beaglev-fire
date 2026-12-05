@@ -128,9 +128,15 @@ class Manager:
             if not (Path(system) / name).is_file():
                 raise ValueError(f"Incomplete system: {name}")
 
+    def store_file(self, name):
+        path = Path(name).resolve(strict=True)
+        if not path.is_relative_to(self.store) or not path.is_file():
+            raise ValueError("Invalid store file")
+        return path
+
     def bootspec(self, system, legacy=None):
         self.validate_system(system)
-        document = read_json(Path(system) / "boot.json")
+        document = read_json(self.store_file(Path(system) / "boot.json"))
         data = document.get("org.nixos.bootspec.v1")
         if not data or any(k.startswith("org.nixos.bootspec.") and k != "org.nixos.bootspec.v1" for k in document):
             raise ValueError("Unsupported Bootspec")
@@ -147,9 +153,7 @@ class Manager:
         data = {**data, **extension}
         bootargs(system, data["kernelParams"])
         for key in ("kernel", "initrd", "devicetree"):
-            path = Path(data[key]).resolve(strict=True)
-            if not path.is_relative_to(self.store) or not path.is_file():
-                raise ValueError(f"Invalid Bootspec {key}")
+            self.store_file(data[key])
         if not re.fullmatch(r"[-a-zA-Z0-9._+]+", data["kernelRelease"]):
             raise ValueError("Invalid kernel release")
         return data
@@ -225,9 +229,11 @@ class Manager:
                 for name in BUNDLE_FILES | {"manifest.json"}}
 
     def verify(self, entry):
-        files = self.files(entry)
+        return self.verify_artifacts(entry["system"], self.files(entry), legacy=bool(entry.get("legacyFiles")))
+
+    def verify_artifacts(self, system, files, legacy=False):
         manifest = read_json(files["manifest.json"])
-        if manifest["system"] != entry["system"] or set(manifest["files"]) != BUNDLE_FILES:
+        if manifest["system"] != system or set(manifest["files"]) != BUNDLE_FILES:
             raise ValueError("Manifest identity or file list mismatch")
         for name, info in manifest["files"].items():
             if files[name].stat().st_size != info["bytes"] or digest(files[name]) != info["sha256"]:
@@ -235,8 +241,8 @@ class Manager:
         props = properties(files["beaglev_fire-nixos.itb"].read_bytes())
         if set(manifest["components"]) != {"kernel", "base_fdt", "initrd"}:
             raise ValueError("Unexpected FIT component list")
-        data = self.bootspec(entry["system"], legacy=manifest if entry.get("legacyFiles") else None)
-        if manifest["bootargs"] != bootargs(entry["system"], data["kernelParams"]):
+        data = self.bootspec(system, legacy=manifest if legacy else None)
+        if manifest["bootargs"] != bootargs(system, data["kernelParams"]):
             raise ValueError("Manifest boot arguments differ from completed generation")
         for name, component in manifest["components"].items():
             offset, payload = props[(f"/images/{name}", "data")]
@@ -247,13 +253,13 @@ class Manager:
             load = props.get((f"/images/{name}", "load"))
             if (int.from_bytes(load[1], "big") if load else None) != component.get("load"):
                 raise ValueError("FIT load address differs from manifest")
-            expected = Path(data[{"kernel": "kernel", "base_fdt": "devicetree", "initrd": "initrd"}[name]]).read_bytes()
+            expected = self.store_file(data[{"kernel": "kernel", "base_fdt": "devicetree", "initrd": "initrd"}[name]]).read_bytes()
             if (gzip.decompress(payload) if name == "kernel" else payload) != expected:
                 raise ValueError("FIT payload differs from completed generation")
             if name == "kernel" and (len(expected) != component["uncompressedBytes"]
                     or struct.unpack_from("<Q", expected, 16)[0] != component["memoryBytes"]):
                 raise ValueError("Kernel memory footprint differs from manifest")
-        if manifest["bootargs"].split().count("init=" + entry["system"] + "/init") != 1:
+        if manifest["bootargs"].split().count("init=" + system + "/init") != 1:
             raise ValueError("Wrong init argument")
         self.memory(manifest)
         return manifest
@@ -330,19 +336,24 @@ exit 1
 '''
 
     def publish(self, desired):
-        if desired["good"] not in desired["entries"] or desired["default"] not in desired["entries"]:
+        initial = desired["good"] is None and len(desired["entries"]) == 1 and not desired["retired"]
+        if (not initial and desired["good"] not in desired["entries"]) or desired["default"] not in desired["entries"]:
             raise ValueError("Missing default or confirmed generation")
         for key, entry in desired["entries"].items():
             self.verify(entry)
             self.root(key, entry["system"])
         # Recovery has no dependency on selection.scr or the new default.
-        recovery = self.files(desired["entries"][desired["good"]])["nixos_boot.cmd"].read_text()
         recovery_path = self.fat / "nixos/recovery.scr"
-        recovery_data = self.compiled(self.settings_script() + recovery)
-        if not recovery_path.exists() or recovery_path.read_bytes() != recovery_data:
-            atomic(recovery_path, recovery_data)
+        if initial:
+            if recovery_path.exists():
+                raise ValueError("Unconfirmed installation must not have a recovery script")
+        else:
+            recovery = self.files(desired["entries"][desired["good"]])["nixos_boot.cmd"].read_text()
+            recovery_data = self.compiled(self.settings_script() + recovery)
+            if not recovery_path.exists() or recovery_path.read_bytes() != recovery_data:
+                atomic(recovery_path, recovery_data)
         selection = (f"setenv nixos_default {desired['default']}\n"
-                     f"setenv nixos_good {desired['good']}\n"
+                     f"setenv nixos_good {desired['good'] or ''}\n"
                      f"setenv nixos_entries '{' '.join(sorted(desired['entries']))}'\n")
         atomic(self.fat / "nixos/selection.scr", self.compiled(selection))
         command("sync", "-f", self.fat)
@@ -451,7 +462,7 @@ exit 1
             state = self.retire(state, victims[0])
         return state
 
-    def stage(self, state, system, candidate, fit, legacy_files=None):
+    def stage(self, state, system, candidate, fit, legacy_files=None, confirmed=True):
         key = self.system_id(system)
         directory = f"nixos/generations/{key}"
         final = self.path(directory)
@@ -479,7 +490,7 @@ exit 1
         desired = copy.deepcopy(state)
         desired["entries"][key] = entry
         desired["default"] = key
-        if desired["good"] is None:
+        if desired["good"] is None and confirmed:
             desired["good"] = key
         self.commit(desired)
         (self.home / "pending.json").unlink()
@@ -489,7 +500,7 @@ exit 1
         with self.lock():
             state = self.resume()
             if not state["good"]:
-                raise ValueError("First adopt the validated running installation")
+                raise ValueError("First confirm the booted installation with mark-good (or adopt a legacy installation)")
             self.own_namespace()
             self.ensure_bootstrap()
             data = self.bootspec(system)
@@ -593,6 +604,7 @@ exit 1
         state["defaultSystem"] = state["entries"].get(state["default"], {}).get("system")
         state["profileMatchesDefault"] = state["profile"] == state["defaultSystem"]
         state["transactionPending"] = (self.home / "transaction.json").exists() or (self.home / "pending.json").exists()
+        state["confirmationRequired"] = bool(state["entries"]) and state["good"] is None
         for entry in state["entries"].values():
             entry["profiles"] = profiles.get(entry["system"], [])
         print(json.dumps(state, indent=2, sort_keys=True))

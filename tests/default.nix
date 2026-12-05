@@ -55,6 +55,8 @@ let
     ++ [ { name = "MAGIC_SYSRQ_DEFAULT_ENABLE"; values = [ "0x0" ]; } ]
   ));
 in (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
+  installer = import ./installer.nix { inherit pkgs; };
+  installer-systems = import ./installer-systems.nix { inherit pkgs bsp; };
   btrfs-configuration = import ./btrfs.nix { inherit pkgs bsp; };
   # Parse the built RISC-V kernel's BTF, not just the requested config symbols.
   kernel-btf = pkgs.runCommand "beaglev-fire-kernel-btf-check" {

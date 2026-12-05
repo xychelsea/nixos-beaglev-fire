@@ -13,4 +13,5 @@ in {
   initrd = deployment.config.system.build.initialRamdisk;
   fit-image = deployment.config.system.build.fitImage;
   bootloader = deployment.config.system.build.beaglevFireBootloader;
+  install-spec = deployment.config.system.build.beaglevFireInstallSpec;
 }
