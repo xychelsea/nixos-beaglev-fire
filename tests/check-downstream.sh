@@ -44,3 +44,41 @@ nix eval --json .#nixosConfigurations \
 jq -e 'all(.[]; .root == "btrfs" and .nixEarly and .homeEarly and
   (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))' btrfs.json
 echo 'Separate downstream Btrfs profile evaluated successfully.'
+
+# The installer template must reject incomplete settings, then evaluate as a
+# separate owner repository for both supported filesystem profiles.
+mkdir installer
+cd installer
+nix flake init --template "path:$source_path#installer"
+if nix eval --raw .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel.drvPath \
+  --override-input beaglev-fire "path:$source_path" --no-write-lock-file > invalid.log 2>&1; then
+  echo 'Unfilled installer template unexpectedly evaluated' >&2
+  exit 1
+fi
+grep -q 'Fill in' invalid.log
+cp "$source_path/tests/lifecycle-memory-layout.json" memory-layout.json
+cat > board-settings.nix <<'NIX'
+{
+  sshPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA installer-test";
+  firmwareUUID = "1234-ABCD";
+  mmcBootPartition = "0:2";
+  memoryLayout = ./memory-layout.json;
+}
+NIX
+for profile in ext4 btrfs; do
+  if [[ $profile == btrfs ]]; then
+    sed -i 's/beaglev-fire.nixosModules.minimal/beaglev-fire.nixosModules.btrfs/' flake.nix
+  fi
+  nix eval --json .#nixosConfigurations.beaglev-fire-cross.config \
+    --override-input beaglev-fire "path:$source_path" --no-write-lock-file \
+    --apply 'config: {
+      spec = config.system.build.beaglevFireInstallSpec.drvPath;
+      system = config.system.build.toplevel.drvPath;
+      enabled = config.boot.loader.beaglev-fire.enable;
+      passwordRequired = config.security.sudo.wheelNeedsPassword;
+      root = config.fileSystems."/".fsType;
+    }' > configured.json
+  jq -e --arg profile "$profile" '.enabled and .passwordRequired and .root == $profile and
+    (.spec | endswith(".drv")) and (.system | endswith(".drv"))' configured.json
+done
+echo 'Installer template rejects placeholders and evaluates both configured profiles.'

@@ -1,0 +1,31 @@
+name: Installation or maintenance problem
+description: Report a problem with a BeagleV Fire release or candidate.
+body:
+  - type: markdown
+    attributes:
+      value: "Include sanitized text logs only. Do not attach passwords, password hashes, private keys, tokens, or eMMC backups."
+  - type: input
+    id: revision
+    attributes:
+      label: BSP release and full commit
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Board and workstation
+      description: "HSS, OpenSBI, U-Boot, kernel and Nix versions; workstation OS; ext4 or Btrfs. Note any changed gateware."
+    validations:
+      required: true
+  - type: textarea
+    id: failure
+    attributes:
+      label: Command and result
+      description: "Exact failing command, expected result, actual error, and relevant sanitized serial or command output."
+    validations:
+      required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: Current state
+      description: "Can the board boot or reach HSS? If Linux runs, include sanitized beaglev-fire-boot status and systemctl --failed output."

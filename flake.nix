@@ -62,6 +62,10 @@
         path = ./templates/minimal;
         description = "Minimal BeagleV Fire system with native and x86 cross configurations";
       };
+      templates.installer = {
+        path = ./templates/installer;
+        description = "Owner-managed BeagleV Fire installation and updates; fill in board settings before building";
+      };
 
       nixosConfigurations = {
         beaglev-fire = reference self.nixosModules.minimal false;
