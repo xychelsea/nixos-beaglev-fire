@@ -2,7 +2,7 @@
 
 An experimental NixOS board support package (BSP) for the
 [BeagleV Fire](https://www.beagleboard.org/boards/beaglev-fire). It provides a
-board-specific Linux kernel, reusable NixOS modules, and boot tools, plus a
+board-specific Linux kernel, reusable NixOS modules, and installation and boot tools, plus a
 minimal system you can customize without a separate configuration repository.
 
 The board combines RISC-V processors with programmable FPGA hardware. This
@@ -36,10 +36,10 @@ automatic boot, updates, rollback, two-generation retention, garbage collection,
 manual recovery. See the [tested baseline](#tested-baseline) for firmware versions
 and the [known limitations](#known-runtime-limitations) for unfinished support.
 
-The Btrfs profile uses compressed subvolumes for the root filesystem, Nix store,
-and home directories. Physical updates, rollback, and data persistence have
-passed. Hosted CI also passes the fast checks and full cross-build workflow,
-including disposable FAT and Btrfs filesystem tests.
+The workstation installer supports fresh ext4 and Btrfs installations and backup
+restoration. The Btrfs profile uses compressed subvolumes for the root filesystem,
+Nix store, and home directories. Automated checks cover cross-builds, boot
+generation management, and installation and restoration on disposable disks.
 
 | Board component | Specification |
 | --- | --- |
@@ -836,9 +836,15 @@ Allow sufficient DTB workspace for U-Boot fixups and the actual gateware
 overlays. The boot script expands the DTB to the checked `nixos_fdt_size`
 before applying overlays.
 
-Run the checker described in [installation step 2](#2-check-memory-placement-before-installation)
-against the exact bundle you will deploy. It verifies supplied ranges and
-bundle hashes, not the completeness of the map.
+The installer checks the supplied memory layout before formatting. To inspect
+the FIT ranges directly, run this against the exact exported bundle:
+
+```sh
+python3 tools/check-memory-layout.py artifacts/install-bundle/fit local/lifecycle-memory-layout.json
+```
+
+The checker verifies supplied ranges and bundle hashes; it cannot detect a
+firmware reservation that was omitted from the map.
 
 ### What the build checks cover
 
@@ -867,6 +873,15 @@ The Btrfs test creates a disposable 1 GiB image and checks subvolumes, actual
 compression, snapshot isolation, scrub, and persistence after remounting. It
 tests the workstation's filesystem implementation, not the board kernel.
 The manual full-build workflow runs both image tests and builds both profiles.
+
+The installer test uses disposable GPT disks and real cross-built systems. It
+checks fresh installation, explicit backup reuse, interrupted installation and
+restoration, and verification without writes:
+
+```sh
+nix build .#checks.x86_64-linux.installer-systems -o result-installer-systems
+nix develop --command python3 tests/run-installer.py --systems result-installer-systems
+```
 
 On a Btrfs reference board, run `sudo -n bash check-btrfs-runtime.sh` after copying
 `tests/check-btrfs-runtime.sh` there. It checks the three mounts, compression,
@@ -904,23 +919,19 @@ The tested installation and lifecycle baseline is:
 | Storage | Ext4 or Btrfs root; existing 128 MiB FAT firmware partition |
 | Approximate sizes | 1.2 GiB system closure; 31–37 MiB FIT, depending on profile |
 
-Physical tests passed for repeated NixOS boot, SSH and networking, managed
-updates, rollback to a previous system, two-generation retention, garbage
-collection, and direct console recovery followed by normal boot. The board had
-zero failed systemd units, and the original vendor files retained their checksums.
+Physical tests passed for fresh ext4 and Btrfs installations, SSH and networking,
+updates, rollback, data persistence, and garbage collection with two generations
+retained. Restoring the previous Btrfs backup and booting the confirmed generation
+through the independent recovery script also passed. The partition table, boot
+payload, vendor boot files, and eMMC boot areas were preserved.
 
-The December 2 kernel update also passed BTF, BPF filesystem-restriction, PSI,
-and SysRq-interface checks. Its 32.15 MiB FIT passed the measured memory-layout
-check, and the new generation was confirmed with the previous system retained
-for rollback. SysRq actions and OOM-kill behavior were not exercised.
+Kernel checks passed for BTF, BPF filesystem restrictions, PSI, and SysRq
+interfaces. Btrfs checks passed for compressed `@root`, `@nix`, and `@home`,
+read-only scrub, and zero device errors. The board had zero failed systemd units.
+SysRq actions and OOM-kill behavior were not exercised.
 
-The December 3 Btrfs tests passed compressed `@root`, `@nix`, and `@home` boot,
-updates and rollback, persistence across reboots, read-only scrub, and garbage
-collection with both retained generations intact. The partition table and
-vendor firmware were preserved; a verified pre-install eMMC backup is kept locally.
-
-Local and hosted checks passed, including full cross-builds and disposable FAT
-and Btrfs filesystem tests. Sudden power-loss recovery, automatic recovery from
-a hung kernel, and full peripheral
-support remain unverified. Raw logs, manifests, measured memory maps, and backups
-are kept locally under Git-ignored `artifacts/`, rather than in this guide.
+Automated tests cover interrupted installation and restoration, explicit reuse of
+an existing backup, and verification without target writes. Sudden power-loss
+recovery, automatic recovery from a hung kernel, and full peripheral support
+remain unverified. Raw logs, manifests, measured memory maps, and backups are
+kept locally under Git-ignored `artifacts/`.
