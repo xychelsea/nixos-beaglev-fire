@@ -222,6 +222,7 @@ It creates a `nixos` administrator account but ships without credentials.
 | `packages.x86_64-linux.fit-image-btrfs` | FIT bundle for the Btrfs cross reference system. |
 | `packages.x86_64-linux.installer` / `apps.x86_64-linux.installer` | Workstation installation and backup-restoration tool. |
 | `packages.x86_64-linux.recovery-kit` | Host recovery tool and BusyBox diagnostic FIT. |
+| `packages.x86_64-linux.release` | References public release outputs so the cache can retain their dependencies; not an installation image. |
 | `devShells.x86_64-linux.default` | The tools loaded by `nix develop`. |
 
 Configurations importing the board module also expose `system.build.fitImage`.

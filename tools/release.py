@@ -27,6 +27,8 @@ OUTPUTS = {
     "diagnostics": "packages.x86_64-linux.boot-test",
     "dev-shell": "devShells.x86_64-linux.default",
     "cross-stdenv": "nixosConfigurations.beaglev-fire-cross.pkgs.stdenv",
+    "validation-systems": "checks.x86_64-linux.installer-systems",
+    "release-root": "packages.x86_64-linux.release",
 }
 
 
@@ -107,12 +109,14 @@ def push(directory):
                 "nix", "eval", "--raw", ".#" + OUTPUTS[name] + ".outPath"):
             raise ValueError("Candidate output mismatch: " + name)
     cache = config["cache"]["name"]
-    pins = {}
-    for name, item in manifest["outputs"].items():
-        pin = f"{config['version']}-{commit[:12]}-{name}"
-        subprocess.run(["cachix", "push", cache, item["path"]], check=True)
-        subprocess.run(["cachix", "pin", cache, pin, item["path"], "--keep-revisions", "1"], check=True)
-        pins[name] = pin
+    root = manifest["outputs"]["release-root"]["path"]
+    closure = set(output("nix-store", "--query", "--requisites", root).splitlines())
+    if not all(item["path"] in closure for item in manifest["outputs"].values()):
+        raise ValueError("Release retention root does not reference every selected output")
+    pin = f"{config['version']}-{commit[:12]}"
+    subprocess.run(["cachix", "push", cache, root], check=True)
+    subprocess.run(["cachix", "pin", cache, pin, root, "--keep-revisions", "1"], check=True)
+    pins = {"release-root": pin}
     (directory / "cache-pins.json").write_text(json.dumps({"revision": commit, "pins": pins}, indent=2) + "\n")
     checksums(directory)
 

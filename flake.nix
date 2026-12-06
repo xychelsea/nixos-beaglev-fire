@@ -93,6 +93,23 @@
         initramfs-test = bootTest.initramfs;
         fit-image = self.nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage;
         fit-image-btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.fitImage;
+        # A project-owned root can be pinned even when some dependencies are
+        # supplied by cache.nixos.org and therefore skipped by Cachix uploads.
+        release = pkgs.linkFarm "beaglev-fire-release" (
+          map (name: { inherit name; path = self.packages.${system}.${name}; }) [
+            "kernel" "kernel-modules" "kernel-config" "source" "installer"
+            "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs"
+          ] ++ [
+            { name = "kernel-dev"; path = kernel.dev; }
+            { name = "ext4"; path = self.nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel; }
+            { name = "btrfs"; path = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.toplevel; }
+            { name = "dev-shell"; path = self.devShells.${system}.default; }
+            { name = "cross-stdenv"; path = crossPkgs.stdenv; }
+            # Public fixtures also retain the RISC-V lifecycle tooling used by
+            # real installations; disabled-by-default references omit it.
+            { name = "validation-systems"; path = self.checks.${system}.installer-systems; }
+          ]
+        );
       };
 
       apps.${system}.installer = {
