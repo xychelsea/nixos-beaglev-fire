@@ -26,7 +26,9 @@ cp ../source/tests/lifecycle-memory-layout.json memory-layout.json
 cat > board-settings.nix <<'NIX'
 {
   sshPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA installer-test";
-  firmwareUUID = "1234-ABCD";
+  # Deliberately differ from the cached installer fixture. This rebuilds the
+  # boot tool and system package list, exposing missing build-only outputs.
+  firmwareUUID = "5678-ABCD";
   mmcBootPartition = "0:2";
   memoryLayout = ./memory-layout.json;
 }

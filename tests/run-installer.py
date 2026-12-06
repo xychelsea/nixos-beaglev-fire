@@ -31,7 +31,8 @@ def check_profile(spec_path, profile, base):
         with payload.open('r+b', buffering=0) as stream:
             stream.write(b'protected boot payload\n')
             os.fsync(stream.fileno())
-        run('mkfs.vfat', '-F', '32', '-i', '1234ABCD', fat)
+        firmware_uuid = read_json(spec_path)['bootSettings']['firmwareUUID']
+        run('mkfs.vfat', '-F', '32', '-i', firmware_uuid.replace('-', ''), fat)
         run('mkfs.ext4', '-F', '-E', 'nodiscard', root)
         with mounted(fat, 'vfat', 'umask=0077') as mount:
             (mount / 'boot.scr').write_bytes(b'vendor boot script')

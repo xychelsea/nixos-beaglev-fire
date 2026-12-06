@@ -28,6 +28,7 @@ OUTPUTS = {
     "dev-shell": "devShells.x86_64-linux.default",
     "cross-stdenv": "nixosConfigurations.beaglev-fire-cross.pkgs.stdenv",
     "validation-systems": "checks.x86_64-linux.installer-systems",
+    "build-inputs": "packages.x86_64-linux.release-build-inputs",
     "release-root": "packages.x86_64-linux.release",
 }
 

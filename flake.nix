@@ -93,12 +93,20 @@
         initramfs-test = bootTest.initramfs;
         fit-image = self.nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage;
         fit-image-btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.fitImage;
+        # buildEnv can need outputs (such as man pages) that its final symlink
+        # tree omits. Retain them so changing board settings can rebuild the
+        # system package list without recompiling otherwise cached packages.
+        release-build-inputs = pkgs.linkFarm "beaglev-fire-release-build-inputs" (
+          nixpkgs.lib.imap0 (index: path: { name = toString index; inherit path; })
+            (nixpkgs.lib.unique (nixpkgs.lib.concatMap (item: item.paths)
+              self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.path.chosenOutputs))
+        );
         # A project-owned root can be pinned even when some dependencies are
         # supplied by cache.nixos.org and therefore skipped by Cachix uploads.
         release = pkgs.linkFarm "beaglev-fire-release" (
           map (name: { inherit name; path = self.packages.${system}.${name}; }) [
             "kernel" "kernel-modules" "kernel-config" "source" "installer"
-            "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs"
+            "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs" "release-build-inputs"
           ] ++ [
             { name = "kernel-dev"; path = kernel.dev; }
             { name = "ext4"; path = self.nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel; }
