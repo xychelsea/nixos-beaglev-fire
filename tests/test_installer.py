@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "packages/installer"))
 import installer as i
 from offline import OfflineManager, target_path
-from storage import Storage, checksum, copy_range, save
+from storage import Storage, checksum, copy_range, mounted, save
 from manager import build, read_json
 
 
@@ -57,6 +57,14 @@ class InstallerTests(unittest.TestCase):
                 patch.object(i.export_system, 'export_update') as export:
             i.main()
         export.assert_called_once_with('system', 'destination')
+
+    def test_mountpoint_does_not_inherit_private_shell_tmpdir(self):
+        self.base.chmod(0o700)
+        with patch.object(tempfile, 'tempdir', str(self.base)), patch('storage.run'):
+            with mounted('/dev/fixture', 'ext4', 'defaults') as target:
+                self.assertEqual(target.parent, Path('/tmp'))
+                self.assertEqual(self.base.stat().st_mode & 0o777, 0o700)
+        self.assertFalse(target.exists())
 
     def test_update_export_rejects_non_system_before_creating_destination(self):
         destination = self.base / 'export'

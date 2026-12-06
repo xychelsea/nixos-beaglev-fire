@@ -84,7 +84,10 @@ def probe(path, field):
 
 @contextmanager
 def mounted(device, fs_type, options, mountpoint=None):
-    with tempfile.TemporaryDirectory(prefix="beaglev-mount-") as temporary:
+    # nixos-install requires traversable ancestors of its target root. A root
+    # shell inside nix develop can inherit a private (0700) TMPDIR. Do not
+    # weaken that directory: allocate mount points directly below /tmp instead.
+    with tempfile.TemporaryDirectory(prefix="beaglev-mount-", dir="/tmp") as temporary:
         target = Path(mountpoint or temporary)
         run("mount", "-t", fs_type, "-o", options, device, target)
         try:

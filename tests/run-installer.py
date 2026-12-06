@@ -143,10 +143,14 @@ def main():
         os.execvp('sudo', ['sudo', '-n', 'env', 'PATH=' + os.environ['PATH'], sys.executable,
                          str(Path(__file__).resolve()), '--systems', str(systems)])
     with tempfile.TemporaryDirectory(prefix='beaglev-installer-test-') as temporary:
-        for profile in ('ext4', 'btrfs'):
-            base = Path(temporary) / profile
-            base.mkdir()
-            check_profile(systems / (profile + '.json'), profile, base)
+        # Reproduce a root nix-develop session, where TMPDIR is private. Mount
+        # targets must remain usable by nixos-install without chmodding it.
+        with patch.object(tempfile, 'tempdir', temporary):
+            for profile in ('ext4', 'btrfs'):
+                base = Path(temporary) / profile
+                base.mkdir()
+                check_profile(systems / (profile + '.json'), profile, base)
+                assert Path(temporary).stat().st_mode & 0o777 == 0o700
 
 
 if __name__ == '__main__':
