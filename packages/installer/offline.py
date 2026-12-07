@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bootloader"))
-from manager import Manager, BUNDLE_FILES, command, digest, read_json, script_bytes, compile_script, make_manifest
+from manager import Manager, BUNDLE_FILES, command, read_json, script_bytes, compile_script, make_manifest
 
 
 def target_path(root, logical):

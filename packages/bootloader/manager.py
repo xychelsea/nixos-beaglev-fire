@@ -610,7 +610,7 @@ def main():
     for name in ("install", "adopt"):
         commands.add_parser(name).add_argument("system")
     commands.add_parser("set-default").add_argument("generation")
-    for name in ("mark-good", "status", "list"):
+    for name in ("mark-good", "status"):
         commands.add_parser(name)
     args = parser.parse_args()
     if os.geteuid() != 0:

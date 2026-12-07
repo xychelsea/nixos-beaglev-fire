@@ -7,14 +7,13 @@ import argparse
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'packages/installer'))
-from installer import Installation, export_bundle, export_system, make_plan, root_mount
+from installer import Installation, export_bundle, export_system, make_plan
 from storage import Storage, checksum, copy_range, mounted, output, probe, read_json, run
 
 

@@ -1,6 +1,5 @@
 """Non-destructive installer checks; real disk tests live in run-installer.py."""
 import copy
-import importlib.util
 import json
 import os
 from pathlib import Path

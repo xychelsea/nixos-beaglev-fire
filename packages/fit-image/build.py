@@ -83,11 +83,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("output", "system", "kernel", "dtb", "release", "kernel-params-json"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--fit-path", default="beaglev_fire-nixos.itb")
     args = parser.parse_args()
     build(args.output, args.system, args.kernel, Path(args.system) / "initrd",
-          args.dtb, args.release, json.loads(Path(args.kernel_params_json).read_text()),
-          args.fit_path)
+          args.dtb, args.release, json.loads(Path(args.kernel_params_json).read_text()))
 
 
 if __name__ == "__main__":
