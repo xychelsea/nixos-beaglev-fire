@@ -1,13 +1,13 @@
 name: Installation or maintenance problem
-description: Report a problem with a BeagleV Fire release or candidate.
+description: Report a problem installing, updating, or recovering a BeagleV Fire system.
 body:
   - type: markdown
     attributes:
-      value: "Include sanitized text logs only. Do not attach passwords, password hashes, private keys, tokens, or eMMC backups."
+      value: "Check the [known limitations](https://github.com/xychelsea/nixos-beaglev-fire#known-limitations) first. Include sanitized text logs only. Do not attach passwords, password hashes, private keys, tokens, or eMMC backups."
   - type: input
     id: revision
     attributes:
-      label: BSP release and full commit
+      label: BSP full commit
     validations:
       required: true
   - type: textarea
@@ -21,7 +21,7 @@ body:
     id: failure
     attributes:
       label: Command and result
-      description: "Exact failing command, expected result, actual error, and relevant sanitized serial or command output."
+      description: "Exact failing command, expected result, actual error, and relevant sanitized serial or command output. For installer problems, include the inspect output and the installation plan JSON."
     validations:
       required: true
   - type: textarea

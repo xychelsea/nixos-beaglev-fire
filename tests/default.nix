@@ -63,7 +63,7 @@ fast = (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
   } ''
     cp -r ${../packages} packages
     cp -r ${./.} tests
-    cp -r ${../docs} docs
+    cp ${../README.md} README.md
     chmod -R u+w packages tests
     # The rollback test runs the documented command against pinned nixos-rebuild.
     PYTHONPATH=${pkgs.nixos-rebuild-ng.src} python3 -m unittest discover -s tests -p 'test_*.py' -v
