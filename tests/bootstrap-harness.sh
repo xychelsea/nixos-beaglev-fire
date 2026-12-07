@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC1090,SC2034,SC2154  # U-Boot variables shared with the sourced script
 # Model U-Boot dispatch only. Real firmware execution remains a hardware test.
 bootstrap=$1
 selection=$2
