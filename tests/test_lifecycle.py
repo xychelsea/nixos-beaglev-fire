@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("manager", ROOT / "packages/bootloader/manager.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+from build import script_bytes  # noqa: E402  (on sys.path via the manager)
 
 
 class FixtureManager(m.Manager):
@@ -52,7 +53,7 @@ class LifecycleTests(unittest.TestCase):
                        "configurationLimit": 2, "memoryLayout": self.layout}
         self.manager = FixtureManager(self.config, self.base / "state", self.base / "roots",
                                       self.store, self.running, self.booted)
-        self.a = self.system("a", legacy=True)
+        self.a = self.system("a")
         self.b = self.system("b")
         self.c = self.system("c")
         self.boot(self.a)
@@ -65,16 +66,10 @@ class LifecycleTests(unittest.TestCase):
         self.patch_command = patch.object(m, "command", side_effect=command)
         self.patch_command.start()
         self.addCleanup(self.patch_command.stop)
-        bundle = self.base / "legacy"
-        m.build(bundle, str(self.a), self.a / "Image", self.a / "initrd",
-                self.a / "dtbs/microchip/mpfs-beaglev-fire.dtb", "fixture", ["root=fstab"])
-        for p in bundle.iterdir():
-            if p.name != "fit-info.txt":
-                shutil.copyfile(p, self.fat / p.name)
         (self.fat / "boot.scr").write_bytes(b"vendor script must survive")
         self.vendor_hash = m.digest(self.fat / "boot.scr")
 
-    def system(self, letter, legacy=False):
+    def system(self, letter):
         system = self.store / (letter * 32 + "-nixos-system-fixture")
         (system / "dtbs/microchip").mkdir(parents=True)
         header = bytearray(64)
@@ -89,9 +84,8 @@ class LifecycleTests(unittest.TestCase):
         data = {"org.nixos.bootspec.v1": {
             "system": "riscv64-linux", "toplevel": str(system), "init": str(system / "init"),
             "kernel": str(system / "Image"), "initrd": str(system / "initrd"), "kernelParams": ["root=fstab"],
-        }, "org.nixos.specialisation.v1": {}}
-        if not legacy:
-            data["org.nixos.beaglev-fire.boot.v1"] = {"devicetree": str(dtb), "kernelRelease": "fixture"}
+        }, "org.nixos.specialisation.v1": {},
+            "org.nixos.beaglev-fire.boot.v1": {"devicetree": str(dtb), "kernelRelease": "fixture"}}
         m.json_write(system / "boot.json", data)
         return system
 
@@ -100,8 +94,26 @@ class LifecycleTests(unittest.TestCase):
             link.unlink(missing_ok=True)
             link.symlink_to(system)
 
-    def adopt(self):
-        self.manager.adopt(str(self.a))
+    def install_initial(self):
+        """Mirror the installer's offline initialization, then confirm on first boot."""
+        manager, system = self.manager, str(self.a)
+        with manager.lock():
+            state = manager.resume()
+            manager.own_namespace()
+            fit = f"nixos/generations/{manager.system_id(system)}/beaglev_fire-nixos.itb"
+            data = manager.bootspec(system)
+            with tempfile.TemporaryDirectory(dir=manager.home) as temporary:
+                candidate = Path(temporary) / "bundle"
+                manifest = m.build(candidate, system, data["kernel"], data["initrd"], data["devicetree"],
+                                   data["kernelRelease"], data["kernelParams"], fit)
+                manager.memory(manifest)
+                state = manager.ensure_space(state, candidate)
+                manager.stage(state, system, candidate, fit, confirmed=False)
+            manager.ensure_bootstrap()
+        self.confirm(self.a)
+
+    def generation(self, system, name="beaglev_fire-nixos.itb"):
+        return self.fat / "nixos/generations" / Path(system).name[:32] / name
 
     def confirm(self, system):
         self.boot(system)
@@ -114,9 +126,8 @@ class LifecycleTests(unittest.TestCase):
             uname.return_value.release = "fixture"
             self.manager.mark_good()
 
-    def test_adoption_is_in_place_and_repeatable(self):
-        self.adopt()
-        self.manager.adopt(str(self.a))
+    def test_initial_install_preserves_vendor_files(self):
+        self.install_initial()
         state = self.manager.state()
         self.assertEqual(state["good"], "a" * 32)
         self.assertEqual(m.digest(self.fat / "boot.scr"), self.vendor_hash)
@@ -152,7 +163,7 @@ class LifecycleTests(unittest.TestCase):
         nix("--check-validity", paths[1])
 
     def test_install_rollback_and_idempotence(self):
-        self.adopt()
+        self.install_initial()
         recovery = (self.fat / "nixos/recovery.scr").read_bytes()
         self.manager.install(str(self.b))
         self.manager.install(str(self.b))
@@ -165,7 +176,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.manager.state()["default"], "a" * 32)
 
     def test_protected_unconfirmed_boot_cannot_be_evicted(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         self.boot(self.b)
         with self.assertRaisesRegex(ValueError, "Protected generations"):
@@ -173,7 +184,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(set(self.manager.state()["entries"]), {"a" * 32, "b" * 32})
 
     def test_confirmation_allows_older_generation_retirement(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         self.confirm(self.b)
         self.manager.install(str(self.c))
@@ -181,11 +192,11 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(set(state["entries"]), {"b" * 32, "c" * 32})
         self.assertEqual(state["good"], "b" * 32)
         self.assertFalse((self.manager.roots / ("a" * 32)).exists())
-        self.assertFalse((self.fat / "beaglev_fire-nixos.itb").exists())
+        self.assertFalse(self.generation(self.a).exists())
         self.assertEqual(m.digest(self.fat / "boot.scr"), self.vendor_hash)
 
     def test_failed_update_after_pruning_keeps_recovery(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         with patch.object(self.manager, "stage", side_effect=OSError("simulated disk failure")):
             with self.assertRaises(OSError):
@@ -198,7 +209,7 @@ class LifecycleTests(unittest.TestCase):
         self.manager.verify(state["entries"][state["good"]])
 
     def test_interrupt_after_selector_publication_rolls_forward(self):
-        self.adopt()
+        self.install_initial()
         original = m.atomic
         state_path = self.manager.home / "state.json"
 
@@ -216,14 +227,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse((self.manager.home / "pending.json").exists())
 
     def test_space_failure_preserves_confirmed_system(self):
-        self.adopt()
+        self.install_initial()
         with patch.object(self.manager, "available", return_value=0):
             with self.assertRaisesRegex(ValueError, "Insufficient boot space"):
                 self.manager.install(str(self.b))
         self.manager.verify(self.manager.state()["entries"]["a" * 32])
 
     def test_corrupt_bundle_is_never_selected(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         self.manager.set_default("known-good")
         entry = self.manager.state()["entries"]["b" * 32]
@@ -246,17 +257,17 @@ class LifecycleTests(unittest.TestCase):
         m.json_write(path, original)
 
     def test_bootstrap_memory_and_path_checks(self):
-        self.adopt()
+        self.install_initial()
         entry = self.manager.state()["entries"]["a" * 32]
         manifest = self.manager.verify(entry)
         for address in ("0x80200000", "0x8b000000", "0x1000"):
             self.manager.layout = {**self.layout, "bootstrapAddress": address}
             with self.assertRaises(ValueError): self.manager.memory(manifest)
         with self.assertRaises(ValueError): self.manager.path("../boot.scr")
-        with self.assertRaises(ValueError): m.script_bytes("root=fstab", "../evil", 1024)
+        with self.assertRaises(ValueError): script_bytes("root=fstab", "../evil", 1024)
 
     def test_bootstrap_default_override_and_recovery(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         bootstrap = self.base / "bootstrap.cmd"
         bootstrap.write_text(self.manager.bootstrap())
@@ -278,11 +289,11 @@ class LifecycleTests(unittest.TestCase):
             self.assertNotIn("UNEXPECTED_RESET", result.stdout)
 
     def test_retirement_interruption_retains_gc_root(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         self.confirm(self.b)
         original = Path.unlink
-        victim = self.fat / "beaglev_fire-nixos.itb"
+        victim = self.generation(self.a)
 
         def interrupted(path, *a, **kw):
             if path == victim: raise OSError("interrupted removal")
@@ -295,15 +306,15 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse((self.manager.roots / ("a" * 32)).exists())
         self.manager.verify(self.manager.state()["entries"]["b" * 32])
 
-    def test_adoption_does_not_replace_existing_bootstrap(self):
+    def test_initial_install_does_not_replace_existing_bootstrap(self):
         path = self.fat / "boot.scr.uimg"
         path.write_bytes(b"another owner")
-        with self.assertRaisesRegex(ValueError, "already exists"):
-            self.adopt()
+        with self.assertRaisesRegex(ValueError, "boot.scr.uimg differs"):
+            self.install_initial()
         self.assertEqual(path.read_bytes(), b"another owner")
 
     def test_confirmation_rejects_live_switch_without_reboot(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         self.running.unlink()
         self.running.symlink_to(self.b)
@@ -321,7 +332,7 @@ class LifecycleTests(unittest.TestCase):
         self.manager = FixtureManager(self.config, self.base / "state", self.base / "roots",
                                       self.store, self.running, self.booted)
         m.Manager.mount(self.manager)
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         self.confirm(self.b)
         self.manager.install(str(self.c))
@@ -340,14 +351,15 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(m, "command", return_value=result): m.Manager.mount(self.manager)
 
     def test_changed_managed_files_are_not_deleted(self):
-        self.adopt()
+        self.install_initial()
         self.manager.install(str(self.b))
         self.confirm(self.b)
-        (self.fat / "nixos_boot.cmd").write_text("operator change")
-        with self.assertRaisesRegex(ValueError, "modified legacy"):
+        changed = self.generation(self.a, "nixos_boot.cmd")
+        changed.write_text("operator change")
+        with self.assertRaisesRegex(ValueError, "modified managed artifact"):
             self.manager.install(str(self.c))
         self.assertTrue((self.manager.roots / ("a" * 32)).is_symlink())
-        self.assertEqual((self.fat / "nixos_boot.cmd").read_text(), "operator change")
+        self.assertEqual(changed.read_text(), "operator change")
 
 
 if __name__ == "__main__":

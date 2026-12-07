@@ -181,10 +181,6 @@ def audit_fat(storage, settings):
                     if files[relative] != entry["owned"][name]:
                         raise ValueError("Modified managed boot file")
                     owned[relative] = files[relative]
-                for name, value in entry.get("legacyFiles", {}).items():
-                    if files[name] != value:
-                        raise ValueError("Modified legacy boot file")
-                    owned[name] = value
             with tempfile.TemporaryDirectory() as temporary:
                 manager.home = Path(temporary)
                 scripts = {
