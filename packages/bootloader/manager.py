@@ -25,8 +25,8 @@ HERE = Path(__file__).resolve().parent
 # Installed package and source-tree layouts are both supported for tests.
 sys.path.insert(0, str(HERE / "fit" if (HERE / "fit").exists() else HERE.parent / "fit-image"))
 sys.path.insert(0, str(HERE))
-from build import bootargs, build, compile_script, relative_path, script_bytes
-from manifest import make_manifest, properties
+from build import bootargs, build, compile_script, relative_path
+from manifest import properties
 from memory_layout import check, number, overlaps, region
 
 VERSION = 1
@@ -127,7 +127,7 @@ class Manager:
             raise ValueError("Invalid store file")
         return path
 
-    def bootspec(self, system, legacy=None):
+    def bootspec(self, system):
         self.validate_system(system)
         document = read_json(self.store_file(Path(system) / "boot.json"))
         data = document.get("org.nixos.bootspec.v1")
@@ -138,9 +138,6 @@ class Manager:
         if data["system"] != "riscv64-linux" or data["toplevel"] != system or data["init"] != system + "/init":
             raise ValueError("Bootspec system identity mismatch")
         extension = document.get("org.nixos.beaglev-fire.boot.v1")
-        if extension is None and legacy:
-            extension = {"devicetree": str(Path(system) / "dtbs/microchip/mpfs-beaglev-fire.dtb"),
-                         "kernelRelease": legacy["kernelRelease"]}
         if extension is None:
             raise ValueError("Missing BeagleV Fire Bootspec extension")
         data = {**data, **extension}
@@ -213,18 +210,17 @@ class Manager:
         key = self.system_id(entry["system"])
         if directory != f"nixos/generations/{key}":
             raise ValueError("Generation directory does not match its store identity")
-        expected_fit = directory + "/beaglev_fire-nixos.itb"
-        if entry["fit"] != expected_fit and not (entry["fit"] == "beaglev_fire-nixos.itb" and entry.get("legacyFiles")):
+        if entry.get("legacyFiles"):
+            raise ValueError("Adopted pre-v1 generations are no longer supported; retire it with BSP v0.4.0-alpha.1 first")
+        if entry["fit"] != directory + "/beaglev_fire-nixos.itb":
             raise ValueError("Unrecognized managed FIT location")
-        if not set(entry.get("legacyFiles", {})) <= {"manifest.json", "nixos_boot.cmd", "nixos_boot.scr"}:
-            raise ValueError("Unrecognized legacy ownership record")
         return {name: self.path(entry["fit"] if name == "beaglev_fire-nixos.itb" else directory + "/" + name)
                 for name in BUNDLE_FILES | {"manifest.json"}}
 
     def verify(self, entry):
-        return self.verify_artifacts(entry["system"], self.files(entry), legacy=bool(entry.get("legacyFiles")))
+        return self.verify_artifacts(entry["system"], self.files(entry))
 
-    def verify_artifacts(self, system, files, legacy=False):
+    def verify_artifacts(self, system, files):
         manifest = read_json(files["manifest.json"])
         if manifest["system"] != system or set(manifest["files"]) != BUNDLE_FILES:
             raise ValueError("Manifest identity or file list mismatch")
@@ -234,7 +230,7 @@ class Manager:
         props = properties(files["beaglev_fire-nixos.itb"].read_bytes())
         if set(manifest["components"]) != {"kernel", "base_fdt", "initrd"}:
             raise ValueError("Unexpected FIT component list")
-        data = self.bootspec(system, legacy=manifest if legacy else None)
+        data = self.bootspec(system)
         if manifest["bootargs"] != bootargs(system, data["kernelParams"]):
             raise ValueError("Manifest boot arguments differ from completed generation")
         for name, component in manifest["components"].items():
@@ -409,12 +405,6 @@ exit 1
                     if digest(path) != expected:
                         raise ValueError("Refusing to delete a modified managed artifact")
                     path.unlink()
-            for relative, expected in entry.get("legacyFiles", {}).items():
-                path = self.path(relative)
-                if path.exists():
-                    if digest(path) != expected:
-                        raise ValueError("Refusing to delete modified legacy NixOS files")
-                    path.unlink()
             directory = self.path(entry["directory"])
             if directory.exists():
                 directory.rmdir()  # Refuse unexpected files; never recursive deletion.
@@ -439,11 +429,11 @@ exit 1
         stat = os.statvfs(self.fat)
         return stat.f_bavail * stat.f_frsize
 
-    def ensure_space(self, state, candidate, legacy=False):
+    def ensure_space(self, state, candidate):
         stat = os.statvfs(self.fat)
         unit = stat.f_frsize
         size = sum(((p.stat().st_size + unit - 1) // unit) * unit
-                   for p in candidate.iterdir() if not (legacy and p.name == "beaglev_fire-nixos.itb"))
+                   for p in candidate.iterdir())
         required = size + RESERVE + 4 * SCRIPT_LIMIT
         while (self.available() < required
                or len(state["entries"]) + 1 > self.config["configurationLimit"]):
@@ -455,7 +445,7 @@ exit 1
             state = self.retire(state, victims[0])
         return state
 
-    def stage(self, state, system, candidate, fit, legacy_files=None, confirmed=True):
+    def stage(self, state, system, candidate, fit, confirmed=True):
         key = self.system_id(system)
         directory = f"nixos/generations/{key}"
         final = self.path(directory)
@@ -466,8 +456,6 @@ exit 1
         staging = self.path(f"nixos/generations/.staging-{key}")
         staging.mkdir(parents=True)
         for source in candidate.iterdir():
-            if fit == "beaglev_fire-nixos.itb" and source.name == "beaglev_fire-nixos.itb":
-                continue  # Adopt the already installed FIT in place.
             with source.open("rb") as src, (staging / source.name).open("wb") as dst:
                 shutil.copyfileobj(src, dst)
                 dst.flush()
@@ -476,8 +464,7 @@ exit 1
                 raise ValueError("FAT read-back verification failed")
         os.rename(staging, final)
         command("sync", "-f", self.fat)
-        entry = {"system": system, "directory": directory, "fit": fit,
-                 "created": time.time_ns(), "legacyFiles": legacy_files or {}}
+        entry = {"system": system, "directory": directory, "fit": fit, "created": time.time_ns()}
         entry["owned"] = {name: digest(path) for name, path in self.files(entry).items()}
         self.verify(entry)
         desired = copy.deepcopy(state)
@@ -493,7 +480,7 @@ exit 1
         with self.lock():
             state = self.resume()
             if not state["good"]:
-                raise ValueError("First confirm the booted installation with mark-good (or adopt a legacy installation)")
+                raise ValueError("First confirm the booted installation with mark-good")
             self.own_namespace()
             self.ensure_bootstrap()
             data = self.bootspec(system)
@@ -513,47 +500,6 @@ exit 1
                 self.memory(manifest)
                 state = self.ensure_space(state, candidate)
                 self.stage(state, system, candidate, fit)
-
-    def adopt(self, system):
-        with self.lock():
-            state = self.resume()
-            if state["entries"]:
-                key = self.system_id(system)
-                if key not in state["entries"]:
-                    raise ValueError("A different installation is already adopted")
-                self.verify(state["entries"][key])
-                self.ensure_bootstrap()
-                return
-            if self.point(self.running) != system or self.point(self.booted) != system:
-                raise ValueError("Only the currently running and booted system can be adopted")
-            command("systemctl", "is-system-running")
-            original = read_json(self.fat / "manifest.json")
-            data = self.bootspec(system, legacy=original)
-            if original["system"] != system or original["bootargs"] != bootargs(system, data["kernelParams"]):
-                raise ValueError("Legacy manifest does not match the running system")
-            for name in ("beaglev_fire-nixos.itb", "nixos_boot.cmd", "nixos_boot.scr"):
-                if digest(self.fat / name) != original["files"][name]["sha256"]:
-                    raise ValueError("Legacy boot artifact mismatch")
-            # Refuse to shadow a pre-existing higher-priority vendor boot entry.
-            if (self.fat / "boot.scr.uimg").exists():
-                raise ValueError("boot.scr.uimg already exists; refusing to replace it")
-            self.own_namespace()
-            with tempfile.TemporaryDirectory(dir=self.home, prefix="adoption-") as temporary:
-                candidate = Path(temporary)
-                shutil.copyfile(self.fat / "beaglev_fire-nixos.itb", candidate / "beaglev_fire-nixos.itb")
-                with (candidate / "fit-info.txt").open("w") as output:
-                    command("dumpimage", "-l", candidate / "beaglev_fire-nixos.itb", stdout=output)
-                script = script_bytes(original["bootargs"], "beaglev_fire-nixos.itb",
-                                      (candidate / "beaglev_fire-nixos.itb").stat().st_size)
-                (candidate / "nixos_boot.cmd").write_bytes(script)
-                compile_script(script, candidate / "nixos_boot.scr")
-                manifest = make_manifest(candidate, system, data["kernelRelease"], data["kernel"], original["bootargs"])
-                self.memory(manifest)
-                legacy = {name: digest(self.fat / name) for name in ("manifest.json", "nixos_boot.cmd", "nixos_boot.scr")}
-                state = self.ensure_space(state, candidate, legacy=True)
-                self.stage(state, system, candidate, "beaglev_fire-nixos.itb", legacy)
-            # Publication of automatic startup is last; all recovery data exists.
-            self.ensure_bootstrap()
 
     def set_default(self, key):
         with self.lock():
@@ -607,8 +553,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("install", "adopt"):
-        commands.add_parser(name).add_argument("system")
+    commands.add_parser("install").add_argument("system")
     commands.add_parser("set-default").add_argument("generation")
     for name in ("mark-good", "status"):
         commands.add_parser(name)
@@ -617,8 +562,8 @@ def main():
         parser.error("Run with sudo; credentials and firmware remain root-owned")
     try:
         manager = Manager(read_json(args.config))
-        if args.action in ("install", "adopt"):
-            getattr(manager, args.action)(str(Path(args.system).resolve(strict=True)))
+        if args.action == "install":
+            manager.install(str(Path(args.system).resolve(strict=True)))
         elif args.action == "set-default":
             manager.set_default(args.generation)
         elif args.action == "mark-good":
