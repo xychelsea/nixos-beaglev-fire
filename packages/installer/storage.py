@@ -56,6 +56,11 @@ def checksum(path, offset=0, length=None):
     return result.hexdigest()
 
 
+def write_sums(directory, hashes):
+    """Write a sha256sum-compatible SHA256SUMS file for {name: hex digest}."""
+    (Path(directory) / "SHA256SUMS").write_text("".join(f"{value}  {name}\n" for name, value in sorted(hashes.items())))
+
+
 def copy_range(source, destination, offset, length, destination_offset=0):
     with Path(source).open("rb") as src, Path(destination).open("r+b", buffering=0) as dst:
         src.seek(offset)
@@ -235,7 +240,7 @@ class Storage:
                   "protected": self.protected(), "fatFiles": fat_files,
                   "firmwareArchiveSha256": checksum(directory / "firmware.tar")}
         save(directory / "backup.json", record)
-        (directory / "SHA256SUMS").write_text(image_hash + "  emmc.img\n" + record["firmwareArchiveSha256"] + "  firmware.tar\n")
+        write_sums(directory, {"emmc.img": image_hash, "firmware.tar": record["firmwareArchiveSha256"]})
         return record
 
     def validate_backup(self, directory, *, current=False):

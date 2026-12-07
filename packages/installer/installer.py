@@ -12,7 +12,7 @@ import sys
 import tempfile
 import uuid
 
-from storage import Storage, checksum, mounted, output, probe, read_json, run, save, tree_hashes
+from storage import Storage, checksum, mounted, output, probe, read_json, run, save, tree_hashes, write_sums
 from offline import OfflineManager, target_path
 from manager import Manager, BUNDLE_FILES, OWNER
 import export_system
@@ -80,7 +80,7 @@ def export_bundle(spec_path, destination):
     files = tree_hashes(destination)
     save(destination / "bundle.json", {"version": VERSION, "files": files,
                                       "system": spec["system"], "closurePaths": closure})
-    (destination / "SHA256SUMS").write_text("".join(f"{value}  {name}\n" for name, value in sorted({**files, 'bundle.json': checksum(destination / 'bundle.json')}.items())))
+    write_sums(destination, {**files, "bundle.json": checksum(destination / "bundle.json")})
     verify_bundle(destination)
     print(f"Exported installation bundle: {destination}")
 
@@ -185,10 +185,10 @@ def audit_fat(storage, settings):
                 manager.home = Path(temporary)
                 scripts = {
                     "boot.scr.uimg": manager.bootstrap(),
-                    "nixos/selection.scr": f"setenv nixos_default {state['default']}\nsetenv nixos_good {state['good'] or ''}\nsetenv nixos_entries '{' '.join(sorted(state['entries']))}'\n",
+                    "nixos/selection.scr": manager.selection_script(state),
                 }
                 if state["good"]:
-                    scripts["nixos/recovery.scr"] = manager.settings_script() + manager.files(state["entries"][state["good"]])["nixos_boot.cmd"].read_text()
+                    scripts["nixos/recovery.scr"] = manager.recovery_script(state["entries"][state["good"]])
                 for name, source in scripts.items():
                     if (fat / name).read_bytes() != manager.compiled(source):
                         raise ValueError("Modified selector, recovery script, or bootstrap")
@@ -361,7 +361,7 @@ class Installation:
             manager.home = Path(temporary)
             if (manager.fat / "boot.scr.uimg").read_bytes() != manager.compiled(manager.bootstrap()):
                 raise ValueError("Bootstrap verification failed")
-            selection = f"setenv nixos_default {key}\nsetenv nixos_good \nsetenv nixos_entries '{key}'\n"
+            selection = manager.selection_script({"default": key, "good": None, "entries": {key: None}})
             if (manager.fat / "nixos/selection.scr").read_bytes() != manager.compiled(selection):
                 raise ValueError("Selector verification failed")
         if (manager.fat / "nixos/recovery.scr").exists():
