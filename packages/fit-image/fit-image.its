@@ -40,6 +40,5 @@
             fdt = "base_fdt";
             ramdisk = "initrd";
         };
-        base_dtb { fdt = "base_fdt"; };
     };
 };

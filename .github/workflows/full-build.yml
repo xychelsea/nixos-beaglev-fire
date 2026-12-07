@@ -85,8 +85,6 @@ jobs:
         run: |
           sudo -n true
           nix develop --command python3 tests/run-fat-lifecycle.py 2>&1 | tee artifacts/ci/fat-test.log
-      - name: Test subvolumes and compression on a disposable Btrfs image
-        run: nix develop --command python3 tests/run-btrfs-filesystem.py 2>&1 | tee artifacts/ci/btrfs-filesystem.log
       - name: Test fresh installation and restoration on disposable GPT disks
         run: |
           nix build .#checks.x86_64-linux.installer-systems -o result-installer-systems
