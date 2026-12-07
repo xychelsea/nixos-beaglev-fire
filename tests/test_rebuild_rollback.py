@@ -1,4 +1,4 @@
-"""Exercise the maintenance guide's rollback command against pinned nixos-rebuild.
+"""Exercise the README's rollback command against pinned nixos-rebuild.
 
 External commands are intercepted, so no real profile or running system changes.
 Any attempt to build or evaluate a system configuration fails this test.
@@ -16,7 +16,7 @@ import nixos_rebuild
 
 class RebuildRollbackTests(unittest.TestCase):
     def test_documented_rollback_needs_no_local_configuration(self):
-        guide = (Path(__file__).resolve().parent.parent / "docs/maintenance.md").read_text()
+        guide = (Path(__file__).resolve().parent.parent / "README.md").read_text()
         match = re.search(r"^sudo (nixos-rebuild boot --rollback[^\n]*)$", guide, re.M)
         self.assertIsNotNone(match)
         calls = []

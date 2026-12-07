@@ -99,7 +99,6 @@
           ln -s ${installer}/bin/beaglev-fire-installer $out/bin/beaglev-fire-installer
           cp ${bootTest.fit}/beaglev_fire-nix-test.itb $out/diagnostics/
           cp ${./README.md} $out/README.md
-          cp -r ${./docs} $out/docs
         '';
 
         source = patchedSource;
