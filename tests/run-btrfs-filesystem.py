@@ -1,6 +1,6 @@
 """Exercise Btrfs tools on a disposable image, never a physical device.
 
-Run from nix develop after sudo -v. This tests the workstation kernel, not
+Run from nix develop after sudo -v. This tests the host kernel, not
 RISC-V boot support. Root commands use sudo -n and fail instead of prompting.
 """
 import contextlib

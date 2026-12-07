@@ -1,4 +1,4 @@
-"""Workstation installer for an explicitly identified HSS-exported eMMC."""
+"""Host installer for an explicitly identified HSS-exported eMMC."""
 import argparse
 from contextlib import contextmanager, ExitStack, nullcontext
 import fcntl
@@ -157,7 +157,7 @@ def root_mount(storage, profile, *, readonly=False):
 
 
 def audit_fat(storage, settings):
-    """Prove ownership from the old target, not the workstation's store."""
+    """Prove ownership from the old target, not the host's store."""
     with mounted(storage.nodes[storage.fat_uuid], "vfat", "ro") as fat:
         files = tree_hashes(fat)
         if "nixos/.owner" not in files:

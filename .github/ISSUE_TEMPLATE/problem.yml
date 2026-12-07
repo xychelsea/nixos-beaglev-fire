@@ -13,8 +13,8 @@ body:
   - type: textarea
     id: environment
     attributes:
-      label: Board and workstation
-      description: "HSS, OpenSBI, U-Boot, kernel and Nix versions; workstation OS; ext4 or Btrfs. Note any changed gateware."
+      label: Board and host
+      description: "HSS, OpenSBI, U-Boot, kernel and Nix versions; host OS; ext4 or Btrfs. Note any changed gateware."
     validations:
       required: true
   - type: textarea

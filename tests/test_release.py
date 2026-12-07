@@ -3,8 +3,10 @@ import importlib.util
 from contextlib import chdir
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +17,33 @@ spec.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_documentation_archive_is_complete_reproducible_and_public_only(self):
+        with tempfile.TemporaryDirectory() as temp, chdir(temp):
+            for name in release.DOCUMENTATION_FILES:
+                path = Path(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("Public documentation for " + name)
+            Path("docs/private-notes.md").write_text("Must not be distributed")
+            first, second = Path("first"), Path("second")
+            first.mkdir()
+            second.mkdir()
+            release.documentation_archive(first)
+            for name in release.DOCUMENTATION_FILES:
+                os.utime(name, (123456789, 123456789))
+            release.documentation_archive(second)
+            self.assertEqual((first / "documentation.tar.gz").read_bytes(),
+                             (second / "documentation.tar.gz").read_bytes())
+            with tarfile.open(first / "documentation.tar.gz") as archive:
+                self.assertEqual(archive.getnames(), sorted(release.DOCUMENTATION_FILES))
+                for item in archive:
+                    self.assertTrue(item.isfile())
+                    self.assertEqual(item.mtime, 0)
+                    self.assertEqual(archive.extractfile(item).read(), Path(item.name).read_bytes())
+            release.checksums(first)
+            digest = hashlib.sha256((first / "documentation.tar.gz").read_bytes()).hexdigest()
+            self.assertEqual((first / "SHA256SUMS").read_text(),
+                             digest + "  documentation.tar.gz\n")
+
     def test_upstream_dependencies_are_retained_through_project_root(self):
         config = {'version': 'v0.4.0-alpha.1', 'cache': {'name': 'fixture'}}
         attributes = {'upstream': 'packages.x86_64-linux.upstream', 'release-root': 'packages.x86_64-linux.release'}

@@ -4,13 +4,23 @@ Run from a clean repository checkout. Upload credentials belong in the process
 environment, never in command arguments or generated metadata.
 """
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
+
+DOCUMENTATION_FILES = (
+    "README.md",
+    "docs/installation.md",
+    "docs/maintenance.md",
+    "docs/development.md",
+)
 
 OUTPUTS = {
     "kernel": "packages.x86_64-linux.kernel",
@@ -66,6 +76,23 @@ def checksums(directory):
     (directory / "SHA256SUMS").write_text("".join(lines))
 
 
+def documentation_archive(directory):
+    # Explicit public inputs prevent local files from entering release assets.
+    # Normalize metadata so archives do not depend on checkout times or owners.
+    with (directory / "documentation.tar.gz").open("xb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                for name in sorted(DOCUMENTATION_FILES):
+                    path = Path(name)
+                    if path.is_symlink() or not path.is_file():
+                        raise ValueError("Expected a regular documentation file: " + name)
+                    data = path.read_bytes()
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = 0o644
+                    archive.addfile(info, io.BytesIO(data))
+
+
 def prepare(directory):
     commit = revision()
     config = read_config()
@@ -92,6 +119,7 @@ def prepare(directory):
     (directory / "release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     for name in ("README.md", "flake.lock", "LICENSE", "LICENSE-MIT"):
         shutil.copyfile(name, directory / name)
+    documentation_archive(directory)
     checksums(directory)
 
 

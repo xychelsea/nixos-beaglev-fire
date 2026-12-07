@@ -68,9 +68,9 @@ in (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
   rebuild-rollback = pkgs.runCommand "beaglev-fire-rebuild-rollback-test" {
     nativeBuildInputs = [ pkgs.python3 ];
   } ''
-    mkdir tests
+    mkdir tests docs
     cp ${./test_rebuild_rollback.py} tests/test_rebuild_rollback.py
-    cp ${../README.md} README.md
+    cp ${../docs/maintenance.md} docs/maintenance.md
     PYTHONPATH=${pkgs.nixos-rebuild-ng.src} python3 tests/test_rebuild_rollback.py -v
     touch "$out"
   '';

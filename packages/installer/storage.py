@@ -212,7 +212,7 @@ class Storage:
         directory = Path(directory).resolve()
         directory.mkdir(parents=True, exist_ok=False, mode=0o700)
         if shutil.disk_usage(directory).free < identity["bytes"] + 256 * 1024 * 1024:
-            raise ValueError("Insufficient workstation backup space")
+            raise ValueError("Insufficient host backup space")
         image = directory / "emmc.img"
         with image.open("xb") as destination:
             os.chmod(image, 0o600)

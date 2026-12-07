@@ -56,7 +56,7 @@ class OfflineManager(Manager):
         self.fat = self.target / config["firmwareMountPoint"].lstrip("/")
 
     def point(self, name):
-        # Workstation running/booted links never describe the offline board.
+        # Host running/booted links never describe the offline board.
         return None
 
     def protected(self, state):
