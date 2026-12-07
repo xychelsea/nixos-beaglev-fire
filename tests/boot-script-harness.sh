@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC1090,SC2034,SC2154  # U-Boot variables shared with the sourced script
 # Bash substitutes for U-Boot commands. Exercise the script's command ordering
 # and failure gates; this does not emulate U-Boot or hardware memory behavior.
 setenv() { printf -v "$1" '%s' "${*:2}"; }

@@ -55,6 +55,27 @@ in {
       kernelRelease = config.boot.kernelPackages.kernel.modDirVersion;
     };
     system.build.beaglevFireBootloader = installer;
+    # This output depends on the completed system; never add it to that system's
+    # closure or bootloader hook (which would create a dependency cycle).
+    system.build.beaglevFireInstallSpec = pkgs.buildPackages.writeText "beaglev-fire-install-spec.json" (builtins.toJSON {
+      version = 1;
+      system = config.system.build.toplevel;
+      fit = config.system.build.fitImage;
+      platform = pkgs.stdenv.hostPlatform.system;
+      bootSettings = settings;
+      fileSystems = lib.mapAttrs (_: fs: {
+        inherit (fs) device fsType options neededForBoot;
+      }) config.fileSystems;
+      encrypted = config.boot.initrd.luks.devices != {};
+      swap = config.swapDevices != [];
+      credentials = {
+        user = "nixos";
+        sshKeysConfigured = config.users.users ? nixos && (
+          config.users.users.nixos.openssh.authorizedKeys.keys != []
+          || config.users.users.nixos.openssh.authorizedKeys.keyFiles != []);
+        passwordFile = if config.users.users ? nixos then config.users.users.nixos.hashedPasswordFile else null;
+      };
+    });
     environment.systemPackages = [ installer ];
   };
 }

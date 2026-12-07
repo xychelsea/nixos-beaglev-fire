@@ -1,0 +1,32 @@
+"""Export a completed lifecycle-enabled system for authenticated offline import.
+
+The destination must not already exist. No board connection is made.
+"""
+from pathlib import Path
+import subprocess
+
+from storage import checksum, write_sums
+
+
+def export_closure(system, archive):
+    """Shared by update exports and complete installation bundles."""
+    closure = subprocess.run(["nix-store", "--query", "--requisites", str(system)],
+                             check=True, capture_output=True, text=True).stdout.splitlines()
+    with Path(archive).open("xb") as output:
+        subprocess.run(["nix-store", "--export", *closure], check=True, stdout=output)
+    return closure
+
+
+def export_update(system, destination):
+    system = Path(system).resolve(strict=True)
+    destination = Path(destination)
+    if system.parent != Path("/nix/store") or not (system / "sw/bin/beaglev-fire-boot").is_file():
+        raise ValueError("Expected a completed NixOS system with the lifecycle module enabled")
+    destination.mkdir(parents=True, exist_ok=False, mode=0o700)
+    archive = destination / "system.closure"
+    export_closure(system, archive)
+    record = destination / "system-path"
+    record.write_text(str(system) + "\n")
+    write_sums(destination, {path.name: checksum(path) for path in (archive, record)})
+    print(f"Exported {system} to {destination}")
+

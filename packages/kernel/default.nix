@@ -123,6 +123,8 @@ pkgs.buildLinux {
     # Filesystems
     EXT2_FS = module;
     EXT4_FS = lib.mkForce yes;
+    BTRFS_FS = module;
+    BTRFS_FS_POSIX_ACL = yes;
     OVERLAY_FS = module;
     SQUASHFS = module;
 

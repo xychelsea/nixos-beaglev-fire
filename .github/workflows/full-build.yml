@@ -2,6 +2,11 @@ name: Full cross build
 
 on:
   workflow_dispatch:
+    inputs:
+      push_cache:
+        description: "After all tests pass, push and pin the cache root on Cachix"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +32,8 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             accept-flake-config = false
+            extra-substituters = https://nixos-beaglev-fire.cachix.org
+            extra-trusted-public-keys = nixos-beaglev-fire.cachix.org-1:CxnMtwcWTw/b36Es6qZYmYDu4bX+ji4cPMNqGpVwdXI=
             extra-system-features = big-parallel
             max-jobs = 1
             cores = 4
@@ -39,8 +46,10 @@ jobs:
           df -h > artifacts/ci/disk-before.txt
           free -h > artifacts/ci/memory-before.txt
       - name: Run all checks, including kernel and BTF validation
-        run: nix flake check -L 2>&1 | tee artifacts/ci/full-checks.log
-      - name: Build the reference system and diagnostic image
+        run: |
+          nix flake check -L 2>&1 | tee artifacts/ci/full-checks.log
+          nix build -L .#legacyPackages.x86_64-linux.heavyChecks -o result-heavy-checks 2>&1 | tee -a artifacts/ci/full-checks.log
+      - name: Build both reference systems and the diagnostic image
         run: |
           nix build -L \
             .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel \
@@ -48,12 +57,39 @@ jobs:
           cp result-ci-1/manifest.json artifacts/ci/manifest.json
           cp result-ci-1/fit-info.txt artifacts/ci/fit-info.txt
           readlink -f result-ci result-ci-1 result-ci-2 > artifacts/ci/outputs.txt
-      - name: Test the separate downstream flake
-        run: nix develop --command bash tests/check-downstream.sh 2>&1 | tee artifacts/ci/downstream.log
+          nix build -L \
+            .#nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.toplevel \
+            .#fit-image-btrfs -o result-ci-btrfs 2>&1 | tee artifacts/ci/btrfs-build.log
+          cp result-ci-btrfs-1/manifest.json artifacts/ci/btrfs-manifest.json
+          cp result-ci-btrfs-1/fit-info.txt artifacts/ci/btrfs-fit-info.txt
+          readlink -f result-ci-btrfs result-ci-btrfs-1 >> artifacts/ci/outputs.txt
       - name: Test generation management on a disposable FAT image
         run: |
           sudo -n true
           nix develop --command python3 tests/run-fat-lifecycle.py 2>&1 | tee artifacts/ci/fat-test.log
+      - name: Test fresh installation and restoration on disposable GPT disks
+        run: |
+          nix build .#legacyPackages.x86_64-linux.heavyChecks.installer-systems -o result-installer-systems
+          nix develop --command python3 tests/run-installer.py --systems result-installer-systems 2>&1 | tee artifacts/ci/installer.log
+      - name: Build host installer and diagnostic recovery kit
+        run: |
+          nix build .#installer .#recovery-kit -o result-installer-tools
+          readlink -f result-installer-tools result-installer-tools-1 >> artifacts/ci/outputs.txt
+      - name: Push and pin the cache root
+        if: inputs.push_cache
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          test -n "$CACHIX_AUTH_TOKEN" || { echo 'Configure the cache-scoped CACHIX_AUTH_TOKEN repository secret.' >&2; exit 1; }
+          nix build .#legacyPackages.x86_64-linux.cacheRoot -o result-cache-root
+          root=$(readlink -f result-cache-root)
+          nix shell --inputs-from . nixpkgs#cachix --command cachix push nixos-beaglev-fire "$root"
+          nix shell --inputs-from . nixpkgs#cachix --command cachix pin nixos-beaglev-fire cache-root "$root" --keep-revisions 3
+      - name: Record final runner capacity
+        if: always()
+        run: |
+          df -h > artifacts/ci/disk-after.txt
+          free -h > artifacts/ci/memory-after.txt
       - name: Save build evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -1,627 +1,463 @@
 # nixos-beaglev-fire
 
 An experimental NixOS board support package (BSP) for the
-[BeagleV Fire](https://www.beagleboard.org/boards/beaglev-fire). It provides a
-board-specific Linux kernel, reusable NixOS modules, and boot tools, plus a
-minimal system you can customize without a separate configuration repository.
+[BeagleV Fire](https://www.beagleboard.org/boards/beaglev-fire). It provides
+the following:
+- a board-specific Linux kernel
+- a reusable NixOS module
+- a host-side installer
+- generation management for the board's vendor U-Boot, so you can update, roll
+  back, and recover a system you configure yourself
 
-The board combines RISC-V processors with programmable FPGA hardware. This
-project keeps the existing vendor firmware and FPGA configuration.
+The board pairs RISC-V cores with an FPGA. This BSP keeps the vendor firmware
+(HSS, OpenSBI, U-Boot) and FPGA gateware as they are.
 
-> [!CAUTION]
-> This BSP has been tested on one local board and is not ready for production.
-> Installation replaces the existing operating system. Keep a verified eMMC
-> backup and working serial access. Automatic recovery from a hung Linux boot
-> is not implemented.
+> **Warning:** Installation replaces the operating system on the selected root
+> partition. Keep a verified eMMC backup and working serial access. This project
+> has been physically tested on one board and is not ready for production use.
 
-## Contents
+**Contents:** [What works](#what-works) · [Before you begin](#before-you-begin) ·
+[Quick start](#quick-start) · [Install](#install) ·
+[Update and roll back](#update-and-roll-back) · [Recovery](#recovery) ·
+[Use the module in your own flake](#use-the-module-in-your-own-flake) ·
+[How boot works](#how-boot-works) · [Development](#development) ·
+[Known limitations](#known-limitations)
 
-- [Current status and hardware](#current-status-and-hardware)
-- [Prerequisites and terminology](#prerequisites-and-terminology)
-- [How boot works](#how-boot-works)
-- [Build and configure](#build-and-configure)
-- [Install on eMMC](#install-on-emmc)
-- [Boot and verify](#boot-and-verify)
-- [Manage boot generations](#manage-boot-generations)
-- [Recovery and troubleshooting](#recovery-and-troubleshooting)
-- [Future work](#future-work)
-- [Technical reference](#technical-reference)
-- [Tested baseline](#tested-baseline)
+## What works
 
-## Current status and hardware
+These features have been tested:
+- Booting NixOS from ext4 or compressed Btrfs on eMMC.
+- Ethernet with DHCP, SSH key login, DNS, and HTTPS.
+- Installing and restoring the supported filesystem layouts. The existing
+  partition table, firmware partitions, and vendor boot files are preserved.
+- Selecting boot generations, keeping a confirmed recovery system, and rolling
+  back to a previous configuration.
+- Cross-compiling on an x86-64 Linux host for the RISC-V board.
 
-Physical testing has verified NixOS boot from ext4 on eMMC, Ethernet with DHCP,
-SSH key login, DNS, and HTTPS. The optional boot manager supports automatic
-boot, updates, rollback, two-generation retention, garbage collection, and
-manual recovery. See the [tested baseline](#tested-baseline) for firmware versions
-and the [known limitations](#known-runtime-limitations) for unfinished support.
+These are not supported:
+- **Storage layout:** the installer works only with the board's existing
+  three-partition eMMC layout. It never repartitions the device or replaces
+  firmware. Encryption, swap, and custom partition layouts are not supported.
+- **Automatic recovery:** a hung kernel is not recovered from automatically.
+- **Installer image:** there is no standalone installer image. Installation
+  runs on a host and writes to the eMMC through the board's HSS USB storage
+  mode.
+- **Peripherals:** support is incomplete. See
+  [known limitations](#known-limitations).
 
-| Board component | Specification |
+## Before you begin
+
+You need:
+
+- An **x86-64 Linux host** with Nix and Git, with the `nix-command` and `flakes`
+  experimental features enabled. Other host architectures are not validated.
+- A BeagleV Fire with network access and the tested vendor firmware: HSS
+  `0.99.36-BVF-0.3.0`, OpenSBI `1.2`, U-Boot
+  `2025.07-linux4microchip+fpga-2025.10-g39c0ca7a59bc`.
+- A serial connection at 115200 baud and a way to reset the board.
+- Administrator access on the host and on the board's existing system.
+- Disk space for builds, exported systems, and a full eMMC backup. A backup of
+  the 16 GB eMMC alone needs about 16 GB.
+
+Commands in this guide are labelled with where they run:
+
+| Label | Where |
 | --- | --- |
-| System on chip | Microchip PolarFire SoC with FPGA fabric |
-| Application processors | Four SiFive U54 RISC-V cores |
-| Memory | 2 GiB nominal DDR4 |
-| Built-in storage | 16 GB nominal eMMC |
-| Network | Gigabit Ethernet |
-| Other interfaces | PCIe, P8/P9 Cape headers, SPI, I2C, UART, and PWM |
+| **Host** | Your Linux machine. The step also names the working directory. |
+| **Board Linux** | A shell on the board, over SSH or serial login. |
+| **HSS** | The vendor recovery console, over serial before Linux starts. |
+| **U-Boot** | The bootloader console, over serial before Linux starts. |
 
-## Prerequisites and terminology
+Don't paste HSS or U-Boot commands into a Linux shell. Values written as
+`REPLACE_WITH_...` or `VERIFIED_...` must come from your own board or setup.
 
-The tested build setup is an `x86_64-linux` NixOS workstation building software
-for the board's `riscv64-linux` processors.
+## Quick start
 
-Before installation:
+These steps summarise the installation. Each one is covered in detail
+[below](#install).
 
-- A workstation with Nix, Git, and the `nix-command` and `flakes` experimental
-  features enabled. Run workstation commands from this repository's root.
-- The board, its existing vendor firmware, and a network connection for `ssh`.
-- A working serial console and a way to reset the board into HSS. The tested
-  console is `/dev/ttyACM0` at 115200 baud.
-- Administrator (`root`) access on the workstation and the board's existing system.
-- HSS USB mass storage working on the workstation. This lets the workstation
-  access the board's eMMC while the board is not running Linux.
-- Enough workstation space for builds and a full eMMC backup. The tested backup
-  alone occupies about 15.7 GB.
+1. Record the board's partitions, FAT UUID, and U-Boot memory layout.
+2. Create your configuration repository from the template, then fill in
+   `board-settings.nix` and `memory-layout.json`.
+3. Build an installation spec, then export an installation bundle.
+4. In HSS, run `usbdmsc` to expose the eMMC to the host.
+5. Back up the eMMC with the installer, then write an installation plan.
+6. Install from the plan, then verify the result.
+7. Boot the board, check the system, then run `beaglev-fire-boot mark-good`.
 
-Key terms used below:
+Later updates are built from the same repository and installed on the board with
+`nixos-rebuild boot`. You don't reinstall.
 
-| Term | Meaning |
-| --- | --- |
-| eMMC | The board's built-in flash storage, divided into partitions. |
-| HSS | Hart Software Services: vendor firmware with a recovery console that starts U-Boot. |
-| U-Boot | The bootloader that loads an image into memory and starts Linux. |
-| Gateware | The configuration that defines the FPGA's hardware functions. |
-| Device tree (DTB) | A description of the board's hardware. Overlays (DTBOs) add descriptions of extra hardware. |
-| FIT image | A U-Boot file bundling the Linux kernel, device tree, and initramfs. |
-| Initramfs / initrd | A small temporary filesystem that locates and mounts the real root filesystem during boot. |
-| System closure | A built NixOS system and all its dependencies in `/nix/store`. |
-| Generation | One version of your NixOS system configuration. |
-| Manifest | A JSON file recording the selected system, boot arguments, file sizes, and checksums. |
+## Install
 
-Commands below identify their execution location. **Workstation** means your
-build computer; **board Linux** means a shell on the board. **HSS** and **U-Boot**
-commands are entered through the serial console before Linux starts.
+The installer writes a system from **your own configuration repository**. That
+repository holds your board settings and services; the BSP supplies hardware
+support and tools.
 
-## How boot works
+The installer replaces the selected root filesystem and any BSP-owned boot
+files. It keeps the following:
+- the partition table
+- the boot payload
+- the vendor FAT files
+- the protected eMMC boot areas
 
-1. HSS starts the vendor U-Boot bootloader.
-2. U-Boot loads the FIT image, prepares the device tree, and applies the
-   gateware's overlays.
-3. Linux starts the NixOS initramfs. Its systemd services find and mount the
-   configured root filesystem.
-4. NixOS activates the installed system selected by the boot argument
-   `init=/nix/store/...-nixos-system-.../init`.
+### 1. Inspect the board
 
-There are two parts to an installation: the boot bundle on the FAT firmware
-partition and the system closure on the root partition. The FIT contains
-the kernel, processed device tree, and compressed initramfs. It does not contain
-the complete root filesystem. Install the exact matching closure and register
-it in the target Nix store before booting.
-
-## Build and configure
-
-### Enter the development shell
-
-On the **workstation**, enter the development shell:
+**Host, any directory:** open the serial console. `/dev/ttyACM0` is an example.
+If the port needs root, run the resolved `picocom` binary through sudo inside
+that shell.
 
 ```sh
-nix develop
+export serial_device=/dev/ttyACM0
+nix-shell -p picocom --run 'picocom --baud 115200 --flow n "$serial_device"'
 ```
 
-This supplies tools such as `mkimage`, `dtc`, `jq`, Python, filesystem utilities,
-and `nixos-install`. Use this shell for the workstation commands below. Keep the
-existing `flake.lock` while reproducing the tested build; it pins dependencies.
-
-### Choose a build output
-
-The board module supplies hardware support. The minimal reference configuration
-adds ext4 root storage, DHCP networking, the nftables firewall, and SSH policy.
-It creates a `nixos` administrator account but ships without credentials.
-
-| Flake output | Purpose |
-| --- | --- |
-| `nixosModules.default` | Reusable board module; also named `nixosModules.beaglev-fire`. |
-| `nixosModules.bootloader` | Separately importable FIT bootloader options; already included by the board module. |
-| `nixosModules.minimal` | Optional ext4, networking, and user policy for the reference system. |
-| `overlays.default` | Adds `pkgs.beaglevFire` board packages to a Nixpkgs package set. |
-| `templates.default` | Starting flake for a separate BeagleV Fire configuration repository. |
-| `nixosConfigurations.beaglev-fire` | Reference system for a native RISC-V build. |
-| `nixosConfigurations.beaglev-fire-cross` | Reference system built on x86-64 for RISC-V. |
-| `packages.x86_64-linux.kernel` | Board kernel; also the default package. |
-| `packages.x86_64-linux.kernel-modules` | Matching loadable kernel drivers. |
-| `packages.x86_64-linux.kernel-config` | Generated kernel configuration. |
-| `packages.x86_64-linux.source` | Patched kernel source. |
-| `packages.x86_64-linux.boot-test` | Independent BusyBox diagnostic FIT. |
-| `packages.x86_64-linux.initramfs-test` | BusyBox diagnostic initramfs. |
-| `packages.x86_64-linux.fit-image` | FIT bundle for the cross reference system. |
-| `devShells.x86_64-linux.default` | The tools loaded by `nix develop`. |
-
-Configurations importing the board module also expose `system.build.fitImage`.
-It builds a bundle for that configuration's selected generation.
-
-For a **reference build on the workstation**, run:
+**Board Linux, any directory:** record the storage layout.
 
 ```sh
-nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel \
-  -o result-reference-system
-nix build .#fit-image -o result-reference-fit
+lsblk -o NAME,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
 ```
 
-Nix creates `result-*` links to the build outputs in its store. These builds
-have no login credentials. For installation, use a local configuration as
-shown below. Individual outputs can also be built with `nix build .#kernel`
-or `nix build .#boot-test` (a small BusyBox diagnostic environment).
+You need three values from this output:
+- the root partition's **PARTUUID** (for the installer)
+- the firmware partition's **PARTUUID** (for the installer)
+- the FAT filesystem's **UUID** (for the boot module)
 
-### Use the BSP in your own flake
+A UUID identifies a filesystem and a PARTUUID identifies a partition. They are
+different values.
 
-The [minimal template](templates/minimal/flake.nix) provides native and x86 cross
-configurations. In a new directory, initialize it from a local checkout:
+**U-Boot, serial console:** interrupt autoboot and record the output of
+`version`, `bdinfo`, `printenv`, and `lmb dump all` (if available). Note the MMC
+device and partition that hold the vendor FAT files. You'll use these
+measurements for the [memory map](#memory-map). Never copy another board's
+identifiers or memory reservations.
+
+### 2. Create your configuration
+
+**Host, a parent directory of your choice:** use the full commit of a tested BSP
+revision.
 
 ```sh
+revision=REPLACE_WITH_FULL_BSP_COMMIT
+bsp="github:xychelsea/nixos-beaglev-fire/$revision"
+mkdir my-beaglev-fire && cd my-beaglev-fire
 git init
-nix flake init --template git+file:///absolute/path/to/nixos-beaglev-fire
-git add flake.nix configuration.nix .gitignore
+nix flake init --template "$bsp"
 ```
 
-Its BSP input points to this project's GitHub repository. Until your changes are
-published, change that input URL to the same `git+file:///absolute/path/...` URL.
-The template follows the BSP's pinned Nixpkgs revision. Edit `configuration.nix`
-to provision credentials, then build both installation outputs in your new repository:
+This is **your configuration directory** for the rest of the guide.
+
+In `flake.nix`, set `inputs.beaglev-fire.url` to the same revision-qualified
+URL. Leave `nixpkgs.follows` as it is, so your system uses the BSP's tested
+Nixpkgs. In a new shell, set `revision` and `bsp` again.
+
+Fill in `board-settings.nix`:
+
+| Setting | Value |
+| --- | --- |
+| `sshPublicKey` | Your SSH **public** key, for logging in as `nixos`. |
+| `firmwareUUID` | The FAT filesystem UUID (format `XXXX-XXXX`). |
+| `mmcBootPartition` | The U-Boot MMC device and partition, as `device:partition`, for example `0:2`. |
+| `memoryLayout` | Change `null` to `./memory-layout.json` once you have created it from the [memory map](#memory-map) steps. |
+
+The template refuses to build until every setting is filled in. It enables
+generation management and keeps two generations.
+
+Ext4 is the default root filesystem. To use Btrfs, change
+`beaglev-fire.nixosModules.minimal` to `beaglev-fire.nixosModules.btrfs` in
+`flake.nix`. Btrfs puts compressed `@root`, `@nix`, and `@home` subvolumes on
+the filesystem labelled `nixos`.
+
+**Credentials.** SSH password login and root SSH login are disabled. The
+`nixos` account uses your SSH key for login, and a separate password for local
+login and sudo. The installer places the password hash at
+`/var/lib/nixos/secrets/nixos-password` on the board.
+
+**Host, any directory:** create the hash in a new private file outside your
+repository. The command prompts for the password, so it never reaches your
+shell history.
 
 ```sh
-nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel -o result-system
-nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage -o result-fit
+password_hash_file="$HOME/beaglev-fire-password.hash"
+(umask 077; nix-shell -p mkpasswd --run 'mkpasswd -m yescrypt' > "$password_hash_file")
 ```
 
-Use these paired outputs with the installation procedure below. Its helper
-scripts, such as `tools/check-memory-layout.py`, live in the BSP checkout;
-invoke them by their full paths when working from your own repository. Boot
-generation management stays disabled until you provide verified board settings.
+Never put passwords, hashes, or private keys in Nix files, Git, logs, or command
+arguments.
 
-For an existing flake, add this input and import `beaglev-fire.nixosModules.default`:
-
-```nix
-inputs.beaglev-fire.url = "github:xychelsea/nixos-beaglev-fire";
-inputs.nixpkgs.follows = "beaglev-fire/nixpkgs";
-```
-
-The board module supplies hardware support without requiring the overlay. Import
-`nixosModules.minimal` separately if you want the reference system's policy.
-To use or customize board packages, add `beaglev-fire.overlays.default` to your
-`nixpkgs.overlays`. It exposes `source`, `kernel`, and matching `kernelPackages`
-under `pkgs.beaglevFire`. On an ordinary x86 package set, use
-`pkgs.pkgsCross.riscv64.beaglevFire`; the kernel requires a RISC-V target.
-Use `beaglevFire.overrideScope` in a subsequent overlay to replace the kernel
-and have its matching package set follow the replacement.
-
-Support is tested with the locked Nixpkgs revision: x86 cross-builds and native
-RISC-V configuration evaluation. Other Nixpkgs revisions and build hosts are
-not covered by those tests.
-
-### Add local settings and credentials
-
-On the **workstation**, create `local/deployment.nix`. Replace both `REPLACE_WITH`
-values before building. Find the FAT filesystem's UUID, its unique identifier,
-with `lsblk -f` on the existing board; do not assume it matches another board.
-
-```nix
-{ ... }: {
-  fileSystems."/boot/firmware" = {
-    device = "/dev/disk/by-uuid/REPLACE_WITH_LIVE_FAT_UUID";
-    fsType = "vfat";
-    options = [ "umask=0077" ];
-  };
-  users.users.nixos = {
-    openssh.authorizedKeys.keys = [ "REPLACE_WITH_YOUR_SSH_PUBLIC_KEY" ];
-    hashedPasswordFile = "/var/lib/nixos/secrets/nixos-password";
-  };
-  security.sudo.wheelNeedsPassword = true;
-}
-```
-
-The reference system permits SSH key login and disables password-based SSH and
-root SSH login. The password configured here is for local login and sudo, which
-runs administrative commands. The SSH public key is safe to include in the local
-configuration; its private key must remain on your workstation.
-
-Create a password hash interactively with
-`nix-shell -p mkpasswd --run 'mkpasswd -m yescrypt'` and save it outside the
-repository in a file with permissions `0600` (readable and writable only by its
-owner). Keep hashes out of Nix expressions, command arguments, logs, and Git.
-`hashedPasswordFile` names a file on the installed board; the installation step
-copies your protected hash file there.
-
-`local/` is ignored by Git. Newly added **project source files** must be known
-to Git for normal `.#...` builds; `git add -N` on those files is sufficient.
-The deployment helper reads the local module separately. Avoid using `path:.`
-as a workaround: it copies ignored local files too. Never store secrets in the
-source tree.
-
-### Build the matching installation artifacts
-
-On the **workstation**, build both outputs from the same local configuration:
+**Binary cache.** The project's Cachix cache holds prebuilt kernels and
+reference systems. Nix offers it for commands run directly against the BSP, such
+as `nix run "$bsp#installer"`, but not for builds of your own flake. To enable it
+for every build, run:
 
 ```sh
-nix build --impure --file tools/deployment.nix --argstr repo "$PWD" \
-  --argstr module "$PWD/local/deployment.nix" system -o result-system -L
-nix build --impure --file tools/deployment.nix --argstr repo "$PWD" \
-  --argstr module "$PWD/local/deployment.nix" fit-image -o result-fit -L
-test "$(readlink -f result-system)" = "$(jq -r .system result-fit/manifest.json)"
+nix shell --inputs-from "$bsp" nixpkgs#cachix --command cachix use nixos-beaglev-fire
 ```
 
-`--impure` lets the helper read your local configuration, and `-L` shows build
-logs. The final command checks that the FIT selects the system you just built.
-It exits successfully without output when the paths match. Stop if it fails.
-Use these `result-system` and `result-fit` outputs throughout installation.
+The cache's signing key is
+`nixos-beaglev-fire.cachix.org-1:CxnMtwcWTw/b36Es6qZYmYDu4bX+ji4cPMNqGpVwdXI=`.
+Downloads need no account. Your own configuration still needs some local builds.
 
-### Run build checks
+### 3. Build and export
 
-On the **workstation**, run the same fast checks used for pull requests:
+**Host, your configuration directory:** make the files visible to Nix, lock the
+inputs, and build an installation spec.
 
 ```sh
-bash tests/ci-fast.sh
+git add flake.nix configuration.nix board-settings.nix memory-layout.json .gitignore
+nix flake lock
+git add flake.lock
+nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.beaglevFireInstallSpec -o result-install-spec
+nix run "$bsp#installer" -- export --spec result-install-spec --output artifacts/install-bundle
 ```
 
-This evaluates the public interfaces and a separate template flake, checks the
-CI workflows, and tests FIT construction and generation management using small
-fixtures. It does not compile the kernel. For the full suite, including kernel
-configuration and compiled BTF checks:
+The bundle contains the following:
+- the system closure
+- the matching FIT image
+- your board settings
+- checksums
 
-```sh
-nix flake check -L
-```
+It contains no password hash or private key. Each export needs a new output
+directory. Keep the `result-install-spec` link until installation is finished,
+so that Nix garbage collection can't remove what it depends on.
 
-This checks configuration evaluation, required kernel features, FIT images,
-memory placement, and generation management. These checks do not replace a
-physical boot test. Do not suppress missing-module failures to proceed.
+### 4. Expose the eMMC and back it up
 
-GitHub Actions runs fast checks on pushes and pull requests. The **Full cross
-build** workflow is started manually from Actions; it also builds the reference
-system and diagnostic image and runs the disposable FAT test. Logs and manifests
-are saved as workflow artifacts. Neither workflow accesses a physical board.
-
-## Install on eMMC
-
-> [!WARNING]
-> This procedure formats the existing root partition and replaces Debian with
-> NixOS. Identify the actual device and complete a verified backup before writing.
-> Preserve the partition table, boot payload partition, FAT firmware files, and
-> eMMC boot0/boot1 areas. This is a manual installation, not an installer image.
-
-### 1. Establish serial access and inspect the board
-
-On the **workstation**, open the tested serial connection using `nix-shell -p`:
-
-```sh
-nix-shell -p picocom --run 'picocom --baud 115200 --flow n /dev/ttyACM0'
-```
-
-Exit with Ctrl-A, then Ctrl-X. Only one program should use the port at a time.
-If the workstation user lacks device permissions, run the resolved executable
-through sudo inside that shell:
-
-```sh
-nix-shell -p picocom --run 'sudo "$(command -v picocom)" --baud 115200 --flow n /dev/ttyACM0'
-```
-
-On the **existing board Linux system**, record storage and network information:
-
-```sh
-lsblk -b -f
-findmnt
-ip address
-ip route
-```
-
-Save firmware versions and board identification as well. Confirm that you can
-reset into HSS and interrupt automatic boot. SSH alone cannot recover a system
-that fails before networking starts.
-
-### 2. Check memory placement before installation
-
-At the **U-Boot serial prompt**, collect:
-
-```text
-version
-bdinfo
-printenv
-```
-
-Also collect `lmb dump all` if that command is available; it lists memory regions
-reserved by the bootloader. Record HSS and gateware versions and all reserved
-areas before selecting addresses. The [memory layout reference](#memory-layout-reference)
-explains which areas matter and provides the JSON structure to fill in.
-
-On the **workstation**, save those measurements in `local/memory-layout.json`
-and check your deployment bundle:
-
-```sh
-python3 tools/check-memory-layout.py result-fit local/memory-layout.json
-```
-
-The checker verifies file hashes and confirms that the supplied address ranges
-fit in RAM without overlapping reserved memory. It prints three `setenv` commands
-for the later U-Boot step. It cannot tell whether you omitted a reservation:
-review the measured map and U-Boot's runtime addresses too. Stop on any failure
-or unexplained difference from the board's actual layout.
-
-### 3. Export and back up the eMMC
-
-Reset into **HSS**, stop automatic boot, and enter:
+**HSS, serial console:** reset the board into HSS, then expose the eMMC.
 
 ```text
 mmc
 usbdmsc
 ```
 
-HSS now exposes the eMMC as USB storage. On the **workstation**:
-
-1. Identify the exported device by its serial or stable device identity, size,
-   and partition table. A `/dev/sdX` letter alone is not sufficient.
-2. Unmount any partitions automatically mounted by the workstation.
-3. Save a full raw device backup, partition-table dump, and FAT file backup in
-   `artifacts/backups/<board>/<timestamp>/`. Replace the bracketed names with
-   local identifiers. This directory is ignored by Git; keep backups private.
-4. Save SHA-256 checksums. Confirm that the raw image size equals the device
-   size reported by `blockdev --getsize64` for the identified device.
-5. Read and hash the entire device a second time, while it remains offline, and
-   compare that hash with the backup's hash. Record the device identity too.
-
-Do not proceed until the backup matches and the destination is unambiguous.
-If the partition layout differs from your recorded layout, reconcile that
-difference before selecting a partition.
-
-The tested board had a small boot payload in partition 1, a 128 MiB FAT firmware
-filesystem in partition 2, and an approximately 15.5 GB ext4 root filesystem in
-partition 3. These are observations for that board, not universal device choices.
-
-### 4. Populate the root filesystem
-
-Run this step on the **workstation**, in the development shell, with the board
-still in HSS USB storage mode. All target partitions must initially be unmounted.
-
-Set these shell variables to the paths you have verified; the table describes
-their meanings rather than providing device names to copy blindly:
-
-| Shell variable | Required value |
-| --- | --- |
-| `target_root_partition` | Stable path to the board's root partition that will be formatted. |
-| `target_firmware_partition` | Stable path to the board's existing FAT firmware partition. |
-| `target_mount` | Absolute path to an empty workstation mount directory. |
-| `password_hash_file` | Absolute path to the protected password hash file outside the repository. |
-
-For example, an assignment has the form `target_mount=/mnt/beaglev-fire`; the
-directory must be empty and unused. Check every assigned value before continuing.
-
-The following guards reject missing variables. They do not verify device identity
-or backup correctness. **The `mkfs.ext4` command erases the selected partition.**
+**Host, your configuration directory:** find the new device.
 
 ```sh
-: "${target_root_partition:?Set the verified root partition}"
-: "${target_firmware_partition:?Set the verified firmware partition}"
-: "${target_mount:?Set an empty mount directory}"
-: "${password_hash_file:?Set the protected hash file path}"
-
-sudo mkfs.ext4 -L nixos "$target_root_partition"
-sudo mkdir -p "$target_mount"
-sudo mount "$target_root_partition" "$target_mount"
-sudo mkdir -p "$target_mount/boot/firmware"
-sudo mount "$target_firmware_partition" "$target_mount/boot/firmware"
+lsblk -o NAME,TRAN,SERIAL,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
 ```
 
-Proceed only if formatting and both mounts succeeded. Install the built system:
+Set these variables from that output, and unmount any partitions the host
+mounted automatically:
 
 ```sh
-sudo "$(command -v nixos-install)" --root "$target_mount" \
-  --system "$(readlink -f result-system)" \
-  --no-bootloader --no-root-password --no-channel-copy
+device=/dev/disk/by-id/REPLACE_WITH_BOARD_STORAGE_ID
+root_partuuid=REPLACE_WITH_ROOT_PARTUUID
+firmware_partuuid=REPLACE_WITH_FIRMWARE_PARTUUID
+serial=REPLACE_WITH_USB_SERIAL
+backup_dir="$HOME/beaglev-fire-backups/pre-install"
 ```
 
-Using the development shell's absolute executable path avoids sudo selecting a
-different installer. These options install the prebuilt closure and system
-profile without installing a bootloader, prompting for a root password, or
-copying a Nix channel. This path works from the x86 workstation without running
-RISC-V target executables. A plain copy of `/nix/store` is not a substitute:
-the target store database must also be populated.
+The backup directory must be new. A backup contains your existing system and
+data, so keep it private.
 
-After installation succeeds, provision the account hash and boot bundle:
+The installer runs storage commands with `sudo -n`. Run `sudo -v` first: the
+installer fails rather than stopping midway to ask for a password.
 
 ```sh
-sudo install -d -m 0700 "$target_mount/var/lib/nixos/secrets"
-sudo install -m 0600 "$password_hash_file" \
-  "$target_mount/var/lib/nixos/secrets/nixos-password"
-sudo install -m 0644 result-fit/beaglev_fire-nixos.itb \
-  result-fit/nixos_boot.cmd result-fit/nixos_boot.scr result-fit/manifest.json \
-  "$target_mount/boot/firmware/"
+nix run "$bsp#installer" -- inspect --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid"
 ```
 
-The new files sit alongside the vendor files. Do not replace the vendor
-`boot.scr`. For remote validation, provision a fresh SSH **host key** on the
-mounted target and save its public key in a separate workstation `known_hosts`
-file before first boot. The host key identifies the board; it is different from
-your client key. Use strict host-key checking and preserve the old Debian
-host-key record for recovery. Never copy your client private key to the board.
-
-### 5. Verify the installation and release storage
-
-On the **workstation**, check the installed system profile and Nix store
-registration, free space, hash-file permissions, and boot-artifact checksums.
-Compare existing firmware files with their backup checksums. Confirm that the
-root label is `nixos` and no second attached filesystem uses that label.
-
-After those checks pass, flush pending writes and unmount in this order:
+Check the reported identity, capacity, and partition boundaries. If they don't
+match the board, stop. The installer never picks partitions for you.
 
 ```sh
-sync
-sudo umount "$target_mount/boot/firmware"
-sudo umount "$target_mount"
+nix run "$bsp#installer" -- backup --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
+  --output "$backup_dir"
+nix run "$bsp#installer" -- plan --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
+  --backup "$backup_dir" --bundle artifacts/install-bundle \
+  --output artifacts/install-plan.json
 ```
 
-Both unmounts must succeed. Then exit **HSS USB storage mode** with Ctrl-C on
-serial. The workstation must release the eMMC before the board boots from it.
+The backup reads the whole device a second time to verify itself. Read the plan
+before you continue: it names the root filesystem to erase, the files to keep,
+and the system to install. Unknown or modified boot files stop the installation.
 
-## Boot and verify
+To reuse an existing verified backup, set `backup_dir` to it, skip `backup`, and
+add `--reuse-backup` to `plan`. Anything changed since that backup can't be
+restored from it.
 
-### Select the NixOS script
+### 5. Install and verify
 
-At the **HSS prompt**, enter `boot`, then interrupt U-Boot's automatic boot at
-its prompt. At **U-Boot**, enter the three `setenv` commands printed by the
-memory checker. They set `nixos_fit_addr`, `nixos_fdt_size`, and
-`nixos_script_addr`.
-
-Next set the verified MMC device and partition. The following `0:2` means MMC
-device 0, partition 2; it is the value observed on the tested board. Use it only
-after confirming your board matches:
-
-```text
-setenv nixos_bootpart 0:2
-load mmc ${nixos_bootpart} ${nixos_script_addr} nixos_boot.scr
-source ${nixos_script_addr}
-```
-
-Run `source` only after the script loads successfully. Expect FIT hash checks,
-Linux startup messages, NixOS activation, and a serial login prompt. Save the
-complete serial log, including firmware identification and any errors.
-
-Do not run `saveenv` or replace `boot.scr` for this procedure. Until you enable
-the [generation manager](#manage-boot-generations), each reboot requires manual
-selection and each system update needs a matching boot bundle copied to FAT.
-
-### Verify the running system
-
-Connect using SSH as `nixos` with your provisioned client key and verified host
-key, or use the serial login. On **board Linux**, run:
+**Host, your configuration directory:**
 
 ```sh
-uname -r
+nix run "$bsp#installer" -- install --plan artifacts/install-plan.json \
+  --confirm-device "$serial" --password-hash-file "$password_hash_file"
+```
+
+The installer does the following:
+1. Re-checks the plan.
+2. Formats the root filesystem.
+3. Imports the system closure.
+4. Installs your credentials and a new SSH host key.
+5. Sets up generation management.
+6. Verifies the result and releases every mount.
+
+It then prints the new SSH host key and its fingerprint. Save them for your
+first connection.
+
+If the installation is interrupted, keep the plan, journal, bundle, and backup.
+Run the same command with `resume` in place of `install`. If an interrupted
+format leaves the root in an unknown state, the installer can't resume. Restore
+from the backup instead, then make a new plan.
+
+To check the installation again before the first boot, without writing to the
+device, run:
+
+```sh
+nix run "$bsp#installer" -- verify --plan artifacts/install-plan.json \
+  --confirm-device "$serial"
+```
+
+### 6. Boot and confirm
+
+Wait until the host reports that all mounts are released.
+
+**HSS, serial console:** leave USB storage mode with Ctrl-C, then run `mmc` and
+`boot`. U-Boot loads the BSP's `boot.scr.uimg` automatically. Watch the serial
+output to confirm the expected system is selected. Never run `saveenv` or
+replace vendor boot files.
+
+The first generation boots but isn't confirmed yet, so there is no recovery
+generation. Log in as `nixos` at the board's DHCP address, using your key and
+the saved host fingerprint. Then [verify and confirm the boot](#verify-and-confirm-a-boot).
+If the boot fails, see [Recovery](#recovery).
+
+### Memory map
+
+The FIT image, the boot scripts, the decompressed kernel, and the device tree
+each need their own free area of RAM. Use your U-Boot measurements from step 1
+to account for every RAM bank and every reservation:
+- HSS and OpenSBI
+- the gateware
+- relocated U-Boot code, stack, and heap
+- overlay buffers
+- the kernel's full memory footprint, including BSS
+
+Nominal RAM size and zeroed `/proc/iomem` addresses are not a usable map.
+
+**Host, your configuration directory:** create `memory-layout.json`. Every
+uppercase string is a placeholder.
+
+```json
+{
+  "ram": [{"start": "MEASURED_BANK_START", "size": "MEASURED_BANK_SIZE"}],
+  "reserved": [{"name": "firmware reservation", "start": "MEASURED_START", "size": "MEASURED_SIZE"}],
+  "fitAddress": "VERIFIED_FIT_BUFFER",
+  "scriptAddress": "VERIFIED_GENERATION_SCRIPT_BUFFER",
+  "fdtWorkspaceBytes": "VERIFIED_DTB_AND_OVERLAY_CAPACITY",
+  "bootstrapAddress": "MEASURED_UBOOT_SCRIPTADDR",
+  "bootstrapReclaimableReservedNames": []
+}
+```
+
+List every bank and reservation separately. Strings may be hexadecimal, such as
+`0x80000000`. Numbers are bytes.
+
+The kernel loads at `0x80200000` and the device tree at `0x8a000000`; leave room
+around them for firmware fixups and overlays. The initrd stays inside the FIT.
+
+`bootstrapAddress` must equal U-Boot's existing `scriptaddr`. That buffer is
+where the small script that selects a generation runs, and it must not overlap
+other boot objects or live firmware. Leave `bootstrapReclaimableReservedNames`
+empty, unless measurements show that a named reservation is used only by Linux
+after the bootstrap finishes.
+
+The installer checks the ranges you supply before formatting anything. It can't
+detect a reservation that's missing from your map. If you can't establish the
+map, stop and investigate the firmware layout first.
+
+## Update and roll back
+
+Keep your configuration repository, its lock file, your memory map, and an
+offline backup. A NixOS rollback changes the system configuration. It doesn't
+restore home directories or application data.
+
+`sudo beaglev-fire-boot status` on **Board Linux** shows the following, which
+can differ while you test an update:
+- the running system
+- the next-boot default
+- the confirmed recovery system
+- the NixOS profile
+
+### Verify and confirm a boot
+
+**Board Linux:**
+
+```sh
 cat /proc/cmdline
-readlink -f /run/current-system
-readlink -f /run/booted-system
-findmnt /
-findmnt /boot/firmware
-systemctl is-system-running
-systemctl --failed --no-pager
+readlink -f /run/current-system /run/booted-system
+findmnt / ; findmnt /boot/firmware
+systemctl is-system-running; systemctl --failed --no-pager
 curl --fail --max-time 20 https://cache.nixos.org/nix-cache-info
-nix store info
 ```
 
 Check the following:
+- Both system links point to the system you installed, as recorded in the
+  bundle or in the update's `system-path`.
+- The root and `/boot/firmware` filesystems are mounted.
+- systemd reports `running` with no failed units.
+- HTTPS works.
+- The serial log shows the overlays applied.
+- `ip address` shows the expected MAC address and DHCP address.
+- SSH accepts only your key.
+- sudo asks for your password.
 
-- The kernel is `6.12.48-linux4microchip+fpga-2025.10-nixos`, and both system
-  links match the `system` field in your FIT manifest.
-- The command line has the matching `init=` argument and no old Debian root
-  setting. The expected ext4 root and FAT firmware filesystems are mounted.
-- systemd reports `running` with no failed units. HTTPS and Nix store access work.
-- Serial output shows successful overlay application and startup. Ethernet has
-  the expected MAC address, DHCP address, and route (`ip address`, `ip route`).
-- SSH uses your key, root/password SSH login is disabled, and sudo requires the
-  password you provisioned. Inspect firewall rules with `sudo nft list ruleset`.
+For problems, start with `sudo journalctl -b`. On Btrfs, also run
+`tests/check-btrfs-runtime.sh` on the board (see [Tests](#tests)).
 
-Use `sudo journalctl -b` to investigate errors, and compare them with the
-[known limitations](#known-runtime-limitations).
-
-Reboot with `sudo reboot`, select the same FIT again over serial, and repeat
-these checks before enabling generation management.
-
-## Manage boot generations
-
-This optional feature packages completed NixOS systems into FIT images on the
-board. A **default** generation starts on the next normal boot. A **confirmed**
-generation is one that an administrator has checked and marked as good. These
-may be different systems while you test an update.
-
-The module is disabled by default. Start with a working manual installation,
-keep its workstation build outputs and eMMC backup, then follow the steps below.
-The manager does not reflash firmware or resize partitions.
-
-### Enable the module
-
-Add this to your **local deployment module**, keeping its existing credentials
-and FAT mount. Replace the example UUID and MMC partition with measurements
-from your board:
-
-```nix
-boot.loader.beaglev-fire = {
-  enable = true;
-  firmwareMountPoint = "/boot/firmware";
-  firmwareUUID = "REPLACE_WITH_LIVE_FAT_UUID";
-  mmcBootPartition = "0:2"; # Verify in U-Boot first.
-  memoryLayout = ./lifecycle-memory-layout.json;
-  configurationLimit = 2;
-};
-```
-
-Copy your measured memory-layout JSON to `local/lifecycle-memory-layout.json`.
-Add `bootstrapAddress`, matching U-Boot's existing `scriptaddr`. This is a
-separate buffer for the small script that selects a generation. It must not
-overlap the FIT, kernel, device tree, generation-script buffer, or live firmware.
-
-Normally set `bootstrapReclaimableReservedNames` to `[]`. A reservation may be
-listed there only when measurements establish that Linux first uses that memory
-after U-Boot has finished executing the bootstrap. This exception applies only
-to the bootstrap, not to the FIT or kernel. On the recorded board,
-`scriptaddr=0x8e000000` overlaps a later Linux DMA reservation; that observation
-is specific to the recorded firmware. Do not copy the exception to a different
-memory map without checking it.
-
-The module rejects NixOS specialisations and initrd secrets, which this initial
-generation format does not support. Keep sudo password protection enabled.
-The installer uses tools built for RISC-V and runs on the board, even when the
-system itself was cross-compiled on the workstation.
-
-### Transfer a completed system
-
-On the **workstation**, build and export your lifecycle-enabled configuration:
+When the boot looks right, confirm it:
 
 ```sh
-nix build --impure --file tools/deployment.nix --argstr repo "$PWD" \
-  --argstr module "$PWD/local/deployment.nix" system -o result-update -L
-python3 tools/export-system.py result-update artifacts/update-a
+sudo beaglev-fire-boot mark-good
+sudo beaglev-fire-boot status
 ```
 
-Choose a new export directory for each update. It contains a complete store
-archive, the system's store path, and checksums. Transfer the directory over
-your authenticated SSH connection to the board, for example with `scp -r`.
-On **board Linux**, enter that transferred directory and run:
+`mark-good` checks that the intended system really booted. It compares the
+kernel release, command line, boot files, and systemd health with that
+generation's manifest. Only then does it record the generation as the recovery
+system. Updates are refused until a generation is confirmed.
+
+### Build and transfer an update
+
+**Host, your configuration directory:** point `inputs.beaglev-fire.url` at the
+new BSP commit, then set `revision` and `bsp` to match.
 
 ```sh
+revision=REPLACE_WITH_FULL_BSP_COMMIT
+bsp="github:xychelsea/nixos-beaglev-fire/$revision"
+nix flake update beaglev-fire
+git diff -- flake.nix flake.lock
+```
+
+Commit the change, then build and export the system:
+
+```sh
+nix build .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel -o result-update
+nix run "$bsp#installer" -- export-update --system result-update --output artifacts/update-a
+scp -r artifacts/update-a nixos@REPLACE_WITH_BOARD_ADDRESS:
+```
+
+Keep `result-update` until the update is deployed.
+
+**Board Linux, home directory:** verify and import the closure.
+
+```sh
+cd ~/update-a
 sha256sum -c SHA256SUMS
 sudo nix-store --import < system.closure
 target=$(cat system-path)
 ```
 
-Stop if checksum verification or import fails. The archive must come from
-your trusted build workstation: checksums detect corruption, not an untrusted
-sender. Passwords and private keys are not part of this archive. Keep the
-workstation `result-update` link until deployment is finished so its closure
-remains protected from workstation garbage collection.
-
-### Adopt the existing installation once
-
-Before the first managed update, use the newly imported tool to adopt the
-currently running manual installation. On **board Linux**, in the same shell:
-
-```sh
-sudo "$target/sw/bin/beaglev-fire-boot" adopt "$(readlink -f /run/booted-system)"
-sudo "$target/sw/bin/beaglev-fire-boot" status
-```
-
-Adoption requires the running and booted systems to match, a healthy systemd
-state, and the matching original NixOS FIT and manifest on FAT. It verifies the
-payloads and adopts that FIT in place, avoiding a second large copy. It records
-the existing system as confirmed and creates `boot.scr.uimg` last. The tested
-vendor configuration searches for that filename before `boot.scr`. Adoption
-refuses to replace an existing `boot.scr.uimg`; inspect such a file before
-attempting any migration.
-
-The vendor `boot.scr`, recovery files, overlays, and vendor FIT remain in place.
-Automatic startup also depends on the measured firmware's `bootcmd`,
-`boot_scripts`, and MMC boot order. Validate those settings over serial before
-the first reboot. No saved U-Boot environment is changed by this module.
+Stop if either step fails. Checksums detect corruption, not an untrusted sender,
+so only import archives from your own build host.
 
 ### Install, boot, and confirm an update
 
-With the imported system path still in `target`, run on **board Linux**:
+**Board Linux, same shell:**
 
 ```sh
 sudo "$target/sw/bin/nixos-rebuild" boot --store-path "$target"
@@ -629,28 +465,18 @@ sudo "$target/sw/bin/beaglev-fire-boot" status
 sudo reboot
 ```
 
-Keep serial logging active for the reboot. After reconnecting, repeat the
-[running-system checks](#verify-the-running-system), inspect the services and
-hardware you need, then confirm the new system:
+Keep serial logging running during the reboot. Then repeat the
+[boot checks](#verify-and-confirm-a-boot), test the services and hardware you
+rely on, and run `sudo beaglev-fire-boot mark-good`.
 
-```sh
-sudo beaglev-fire-boot mark-good
-sudo beaglev-fire-boot status
-```
-
-`mark-good` checks that the intended system has actually booted and that its
-kernel, boot files, and systemd health match. Check your peripherals too. Even
-if you use `nixos-rebuild switch` to activate an update immediately, reboot
-before confirming: `switch` does not replace the running kernel.
-
-Both `boot` and `switch` build and install the FIT automatically through the
-bootloader hook. `test`, `dry-activate`, and builds alone leave boot selection
-unchanged.
+`nixos-rebuild boot` and `nixos-rebuild switch` both build and install the FIT
+through the bootloader hook. `test`, `dry-activate`, and plain builds leave the
+boot selection alone. If you used `switch`, reboot before `mark-good`: `switch`
+doesn't replace the running kernel.
 
 ### Select a previous generation
 
-After two lifecycle-enabled systems have been installed through normal rebuilds,
-use the standard rollback command on **board Linux**:
+**Board Linux:** once two systems have been installed, roll back with:
 
 ```sh
 sudo nixos-rebuild boot --rollback --no-reexec --no-flake
@@ -658,79 +484,69 @@ sudo beaglev-fire-boot status
 sudo reboot
 ```
 
-These flags allow rollback without a local NixOS configuration on the board.
-`--no-reexec` skips rebuilding `nixos-rebuild` itself, and `--no-flake` skips
-local flake discovery. Omitting `--no-reexec` can cause
-`file 'nixos-config' was not found` before rollback starts.
+`--no-reexec` and `--no-flake` let the rollback work without a NixOS
+configuration on the board. Without `--no-reexec`, the command can fail with
+`file 'nixos-config' was not found`.
 
-The original adopted system predates the installation hook. To select it while
-it is still retained, use `beaglev-fire-boot set-default` instead of relying on
-its old `switch-to-configuration` script to install a boot selection.
+`sudo beaglev-fire-boot status` lists the retained generation IDs. To boot one
+directly, run `sudo beaglev-fire-boot set-default ID`. To boot the confirmed
+system, run `set-default known-good`. This changes the boot selection but not
+the NixOS profile. After booting it, align the profile with
+`sudo nixos-rebuild boot --store-path "$(readlink -f /run/booted-system)"`.
 
-`sudo beaglev-fire-boot list` shows retained IDs, store paths, NixOS profile
-names, the default, and the confirmed system. To select a retained ID directly:
-
-```sh
-sudo beaglev-fire-boot set-default REPLACE_WITH_RETAINED_ID
-sudo reboot
-```
-
-`set-default known-good` selects the confirmed system. This changes the boot
-selection without changing the NixOS system profile. After booting it, run
-`sudo nixos-rebuild boot --store-path "$(readlink -f /run/booted-system)"` to
-align the profile, provided that system contains the lifecycle hook.
-
-For a one-time choice at the **U-Boot serial prompt**, set the ID or `known-good`
-and run the existing boot command:
+**U-Boot, serial console:** for a one-time choice, run the following, using a
+generation ID or `known-good`:
 
 ```text
 setenv nixos_generation known-good
 run bootcmd
 ```
 
-Do not run `saveenv`. With no override after a reset, the default is selected.
-An unknown ID is rejected. If loading the selector or a generation fails before
-Linux starts, the bootstrap attempts the independent confirmed recovery script.
-It does not detect a kernel hang or failed userspace boot. After a failed attempt,
-reset before retrying: automatic vendor fallbacks are disabled in that RAM-only
-U-Boot session to avoid booting the vendor image against the NixOS root.
+Never run `saveenv`. After a reset, the default generation boots again, and an
+unknown ID is rejected.
 
-### Space, garbage collection, and interrupted updates
+If the selector or a generation fails to load before Linux starts, the bootstrap
+falls back to the confirmed recovery script. It doesn't detect a kernel hang or
+a failed userspace. Reset before you retry: after a failed attempt, vendor
+fallbacks are disabled for that U-Boot session, so the vendor image is never
+booted against the NixOS root.
 
-The default limit is two generations. The installer checks free FAT space before
-copying a FIT and may remove the oldest unprotected generation first. It protects
-the confirmed, running, and booted systems. If they fill all available slots or
-space, installation stops. Confirm a tested update with `mark-good` before
-attempting another update; do not delete vendor files to make room.
+### Space and garbage collection
 
-Retained systems have GC roots (references that prevent Nix garbage collection)
-under `/nix/var/nix/gcroots/beaglev-fire/`. Removing old NixOS profiles will not
-remove systems still needed by retained boot images. Retirement removes owned
-boot files before releasing their GC roots; unknown or modified files are left
-alone.
+The default limit is two generations. Before copying a new FIT, the boot manager
+checks free FAT space and may retire the oldest generation that isn't protected.
+The confirmed, running, and booted systems are always protected. If those fill
+every slot, the update stops: confirm the tested update with `mark-good` first.
+Never delete vendor files to make room.
 
-State lives under `/var/lib/beaglev-fire/`, and managed boot files under
-`/boot/firmware/nixos/`. The next modifying command resumes an interrupted update.
-FAT cannot guarantee recovery after sudden power loss, so keep serial/HSS access
-and the offline backup.
+The following paths are involved:
+- `/nix/var/nix/gcroots/beaglev-fire/` holds the garbage-collection roots for
+  retained generations, so cleaning old NixOS profiles never removes a
+  generation that still has a boot image.
+- `/var/lib/beaglev-fire/` holds the boot manager's state.
+- `/boot/firmware/nixos/` holds the managed boot files.
+
+The next boot-manager command resumes an interrupted update. FAT can still be
+damaged by sudden power loss, so keep serial and HSS access, and your backup.
 
 If a rebuild fails, **run `sudo beaglev-fire-boot status` before rebooting**.
-NixOS may have advanced its system profile while the boot default stayed unchanged;
-`profileMatchesDefault` reports this mismatch. Fix the cause and rerun the rebuild.
-Changing memory addresses, mount identity, or bootstrap code requires an explicit
-migration rather than an ordinary update.
+`profileMatchesDefault` shows whether the NixOS profile has moved on while the
+boot default stayed put. Fix the cause and rebuild.
 
-## Recovery and troubleshooting
+Changing memory addresses, mount identity, or the bootstrap needs an explicit
+migration, not an ordinary update.
 
-### Boot the confirmed recovery system directly
+## Recovery
 
-If the normal selector is unavailable, interrupt U-Boot over serial and load
-`nixos/recovery.scr` directly. This script contains the confirmed generation's
-boot settings and does not need `nixos/selection.scr`. It still needs that
-generation's FIT on FAT and its registered system closure on the root filesystem.
+### Boot the confirmed system directly
 
-Replace both uppercase placeholders below with values from your measured memory
-layout and verified MMC partition. Reserve the complete 64 KiB script buffer:
+If the normal selector is broken, interrupt U-Boot and load
+`nixos/recovery.scr` yourself. It contains the confirmed generation's boot
+settings and doesn't read `nixos/selection.scr`. It still needs that
+generation's FIT on the FAT partition and its system on the root filesystem.
+
+**U-Boot, serial console:** use your measured script buffer, which must have a
+full 64 KiB free, and your MMC partition.
 
 ```text
 setenv recovery_part VERIFIED_DEVICE:PARTITION
@@ -738,179 +554,253 @@ setenv recovery_addr VERIFIED_SCRIPT_BUFFER
 if load mmc ${recovery_part} ${recovery_addr} nixos/recovery.scr 0x10000; then source ${recovery_addr}; fi
 ```
 
-The tested layout used partition `0:2` and script buffer `0x8a100000`; verify
-yours before using those values. Do not use `saveenv` for a one-time recovery
-boot. Recovery does not change the persistent default.
-If loading or boot preparation fails, save the serial output and reset before
-another attempt. HSS and the offline backup remain available if the managed
-recovery files or root filesystem are unusable.
+This doesn't change the persistent default. If it fails, save the serial output
+and reset before trying again.
 
-### Restore the previous installation
+### Restore from the backup
 
-If NixOS fails to start, save the serial log, reset into **HSS**, and export eMMC
-again with `mmc` and `usbdmsc`. On the **workstation**, identify the same device
-and unmount any automatically mounted partitions before restoring data.
+Repeat [step 4](#4-expose-the-emmc-and-back-it-up) to enter HSS USB storage mode
+and set `device`, `root_partuuid`, `firmware_partuuid`, and `serial` again. Set
+`backup_dir` to your backup, and `bsp` to the BSP revision that made it.
 
-Restore the recorded root partition from the full raw backup using its saved
-sector offset and length, if restoring only the original root is intended. Restore the entire
-verified image to the same identified device only when complete restoration is
-intended; that also restores the partition table and FAT contents to their
-backup state. Derive offsets and lengths from the saved partition table rather
-than guessing them from another board.
+**Host, your configuration directory:**
 
-Verify hashes, sync, unmount, and leave USB storage mode before booting the
-original vendor script. The vendor FIT remains on the FAT partition, but it
-cannot restore the Debian root that was overwritten. Keep the raw backup until
-installation, recovery, and generation management are proven.
+```sh
+nix run "$bsp#installer" -- restore --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
+  --backup "$backup_dir" --confirm-device "$serial"
+```
 
-### Known runtime limitations
+Restoration does the following:
+- verifies the backup
+- requires the same partition boundaries and boot payload
+- checks both partitions after writing them
+- leaves the GPT and the other partitions untouched
 
-The updated kernel has passed physical checks for BTF data, systemd BPF
-filesystem restrictions, PSI metrics, and SysRq interfaces. These limitations
-remain:
+The restored system keeps its original SSH host key. If restoration is
+interrupted, run the same command with `--resume`. Partitions that already
+match are not rewritten. Stay in USB storage mode until it succeeds.
 
-| Area | Limitation |
-| --- | --- |
-| Memory pressure | PSI metrics work and systemd-oomd is active. The reference system has no swap; pressure-based process termination has not been tested. |
-| Flash probing | A udev rule refers to a missing `mtd_probe` helper. The eMMC/ext4 boot path works. |
-| Peripherals | GPIO startup warnings, USB disconnect events, and PCIe memory-assignment warnings need investigation. Boot success does not validate these peripherals. |
-| IPv6 | Routed connectivity has not been tested; the test network did not advertise an IPv6 router. |
+`nix build "$bsp#recovery-kit"` bundles the host installer, this README, and a
+small BusyBox diagnostic FIT under `result/diagnostics/`. The kit is a host
+package, not a bootable installer or a disk image.
 
-## Future work
+## Use the module in your own flake
 
-The v0.2 lifecycle milestone and the first v0.3 kernel improvements are validated
-on the tested board. These are development milestones, not published release
-tags. Next priorities are:
+The [template](templates/default) is the simplest starting point. To add the
+board to an existing flake instead:
 
-- Btrfs support, kernel improvements, and peripheral testing.
-- Installer images, broader compatibility testing, and release infrastructure.
-- Integration with `nixos-hardware` and downstream NixOS configurations.
-- Declarative FPGA gateware and hardware/software co-design.
-
-## Technical reference
-
-### Sources and boot files
-
-`flake.lock` pins the source revisions. `source.nix` applies the BeagleBoard
-patches and `vendor.config`; `kernel.nix` adds NixOS requirements. The current
-kernel is based on Microchip's
-[`linux4microchip+fpga-2025.10`](https://github.com/linux4microchip/meta-mchp/releases/tag/linux4microchip+fpga-2025.10).
-
-| Boot bundle file | Purpose |
-| --- | --- |
-| `beaglev_fire-nixos.itb` | Kernel, device tree, and initramfs. |
-| `nixos_boot.cmd` / `nixos_boot.scr` | Readable / compiled U-Boot script. |
-| `manifest.json` | System path, boot arguments, file sizes, and checksums. |
-| `fit-info.txt` | FIT inspection output for debugging. |
-
-The script selects the matching NixOS system, preserves the Ethernet MAC set by
-firmware, and applies the gateware's device tree overlays in order. Boot stops
-if an overlay fails.
-
-### Memory layout reference
-
-The loaded FIT, script, decompressed kernel, and DTB need separate areas of RAM.
-Reserve the complete kernel footprint, including BSS (memory for initially
-zero-valued data), and leave space for the overlays added to the DTB.
-
-Record every RAM bank and reservation from the actual firmware. Include HSS,
-OpenSBI (the low-level interface used by Linux), gateware reservations, U-Boot's
-relocated code, stack and heap, and all overlay buffers. Record `bootm_low`,
-`bootm_size`, `scriptaddr`, and overlay load addresses. Account for kernel
-decompression allocations in U-Boot's reserved heap. Linux `/proc/iomem` output
-with zeroed addresses is not a usable memory map.
-
-Kernel load and entry are currently `0x80200000`; DTB load is `0x8a000000`. The script sets `initrd_high` and `fdt_high`
-to all ones to keep those objects in place; the initrd remains inside the FIT.
-Nominal board RAM size alone does not establish which regions are usable.
-
-Create `local/memory-layout.json` on the **workstation** using this structure.
-Every capitalized string below is a placeholder that must be replaced with
-your measurements, not a usable boot address:
-
-```json
+```nix
 {
-  "ram": [{"start": "MEASURED_BANK_START", "size": "MEASURED_BANK_SIZE"}],
-  "reserved": [{"name": "firmware/heap/stack/overlay buffer", "start": "MEASURED_START", "size": "MEASURED_SIZE"}],
-  "fitAddress": "VERIFIED_FIT_BUFFER",
-  "scriptAddress": "VERIFIED_SCRIPT_BUFFER",
-  "fdtWorkspaceBytes": "VERIFIED_DTB_AND_OVERLAY_CAPACITY"
+  inputs = {
+    beaglev-fire.url = "github:xychelsea/nixos-beaglev-fire/REPLACE_WITH_FULL_BSP_COMMIT";
+    nixpkgs.follows = "beaglev-fire/nixpkgs"; # the tested Nixpkgs
+  };
+
+  outputs = { nixpkgs, beaglev-fire, ... }: {
+    nixosConfigurations.board = nixpkgs.lib.nixosSystem {
+      modules = [
+        beaglev-fire.nixosModules.default   # hardware support only
+        beaglev-fire.nixosModules.minimal   # optional reference policy (or .btrfs)
+        { nixpkgs.buildPlatform = "x86_64-linux"; } # omit to build natively on RISC-V
+        ./configuration.nix
+      ];
+    };
+  };
 }
 ```
 
-List each bank and reservation separately. Address and size strings accept
-hexadecimal notation such as `0x80000000`; numeric JSON values are bytes.
-Allow sufficient DTB workspace for U-Boot fixups and the actual gateware
-overlays. The boot script expands the DTB to the checked `nixos_fdt_size`
-before applying overlays.
+The flake's module outputs:
 
-Run the checker described in [installation step 2](#2-check-memory-placement-before-installation)
-against the exact bundle you will deploy. It verifies supplied ranges and
-bundle hashes, not the completeness of the map.
-
-### What the build checks cover
-
-Configuration checks evaluate native and cross builds. Kernel checks inspect
-the generated configuration for the features and drivers required by NixOS.
-The BTF check also reads type information from the compiled RISC-V kernel.
-
-Lifecycle checks cover FIT validation, interrupted writes, retention, low-space
-failures, file ownership, and garbage collection. A shell harness checks boot
-selection; it does not emulate U-Boot. The rollback check exercises the documented
-command against the pinned `nixos-rebuild` code without changing a real system.
-
-An additional **workstation-only** test uses a newly created 128 MiB FAT image:
-
-```sh
-sudo -v
-nix develop --command python3 tests/run-fat-lifecycle.py
-```
-
-It requires administrator privileges to mount the temporary image. Normal
-flake checks skip this test. Neither test runs the board's firmware; physical
-boot and recovery must be tested separately.
-
-### Check a kernel update on the board
-
-Keep the confirmed system while testing a new kernel. Use the managed `boot`
-update procedure, reboot, and repeat the [running-system checks](#verify-the-running-system).
-Copy `tests/check-kernel-runtime.sh` to the board and run it there:
-
-```sh
-sudo bash check-kernel-runtime.sh
-```
-
-This checks BTF data, CPU/memory/I/O pressure metrics, systemd-oomd availability,
-and SysRq interfaces. It also verifies that a temporary systemd service is denied
-access to a filesystem by its BPF restriction. It does not trigger SysRq actions
-or deliberately exhaust memory. Confirm the generation with `mark-good` only
-after these checks and your required peripheral tests pass.
-
-## Tested baseline
-
-The initial installation and lifecycle tests used this combination:
-
-| Component | Tested version or configuration |
+| Module | What it does |
 | --- | --- |
-| Linux | `6.12.48-linux4microchip+fpga-2025.10-nixos` |
-| Nixpkgs | `89db5ee865dba0736efc680a51a726e7fb4152d7` (27.05 development) |
-| HSS | `0.99.36-BVF-0.3.0` |
-| OpenSBI | `1.2` |
-| U-Boot | `2025.07-linux4microchip+fpga-2025.10-g39c0ca7a59bc` |
-| Storage | Ext4 root; existing 128 MiB FAT firmware partition |
-| Approximate sizes | 1.2 GiB system closure; 31 MiB FIT |
+| `nixosModules.default` | Kernel, device tree, console, initrd, and `system.build.fitImage`. It sets no users, filesystems, or services. |
+| `nixosModules.minimal` | Reference policy: ext4 root labelled `nixos`, DHCP, nftables firewall, key-only SSH, and a `nixos` user with no credentials. |
+| `nixosModules.btrfs` | `minimal` with compressed `@root`, `@nix`, and `@home` Btrfs subvolumes. |
 
-Physical tests passed for repeated NixOS boot, SSH and networking, managed
-updates, rollback to a previous system, two-generation retention, garbage
-collection, and direct console recovery followed by normal boot. The board had
-zero failed systemd units, and the original vendor files retained their checksums.
+To install with the BSP's installer and boot manager, also set the following
+(the template's `configuration.nix` does this):
 
-The December 2 kernel update also passed BTF, BPF filesystem-restriction, PSI,
-and SysRq-interface checks. Its 32.15 MiB FIT passed the measured memory-layout
-check, and the new generation was confirmed with the previous system retained
-for rollback. SysRq actions and OOM-kill behavior were not exercised.
+```nix
+fileSystems."/boot/firmware" = {
+  device = "/dev/disk/by-uuid/XXXX-XXXX";
+  fsType = "vfat";
+  options = [ "umask=0077" ];
+};
+boot.loader.beaglev-fire = {
+  enable = true;
+  firmwareUUID = "XXXX-XXXX";
+  mmcBootPartition = "0:2";
+  memoryLayout = ./memory-layout.json;
+};
+users.users.nixos = {
+  openssh.authorizedKeys.keys = [ "ssh-ed25519 ..." ];
+  hashedPasswordFile = "/var/lib/nixos/secrets/nixos-password";
+};
+```
 
-Automated flake checks and the separate mounted-FAT test also passed. Sudden
-power-loss recovery, automatic recovery from a hung kernel, and full peripheral
-support remain unverified. Raw logs, manifests, measured memory maps, and backups
-are kept locally under Git-ignored `artifacts/`, rather than in this guide.
+| `boot.loader.beaglev-fire.*` | Default | Notes |
+| --- | --- | --- |
+| `enable` | `false` | Installs each generation's FIT through `nixos-rebuild`. |
+| `firmwareUUID` | none | FAT filesystem UUID, `XXXX-XXXX`. Required. |
+| `mmcBootPartition` | none | U-Boot `device:partition`. Required. |
+| `memoryLayout` | `null` | Path to your measured [memory map](#memory-map). Required. |
+| `configurationLimit` | `2` | Generations to keep. At least 2. |
+| `firmwareMountPoint` | `/boot/firmware` | The installer supports only the default. |
+
+The installer also requires the following:
+- specialisations and initrd secrets are not supported
+- the password hash must live under `/var/lib/nixos/secrets/`
+- the root must use the ext4 or Btrfs reference layout
+
+To grant the `nixos` user passwordless sudo on a board only you administer,
+add this to your private configuration:
+
+```nix
+security.sudo.extraRules = [ {
+  users = [ "nixos" ];
+  commands = [ { command = "ALL"; options = [ "NOPASSWD" ]; } ];
+} ];
+```
+
+**Board packages.** The module doesn't need the overlay. To use or customise the
+board's packages, add `beaglev-fire.overlays.default` to `nixpkgs.overlays`. It
+provides `pkgs.beaglevFire.{source, kernel, kernelPackages, bootTest}`. On an
+x86 package set, use `pkgs.pkgsCross.riscv64.beaglevFire`. To replace the kernel
+and have `kernelPackages` follow it, use `beaglevFire.overrideScope` in a later
+overlay.
+
+Only the locked Nixpkgs revision is tested: x86 cross builds and native RISC-V
+evaluation.
+
+## How boot works
+
+1. **HSS** (Hart Software Services) starts the vendor U-Boot.
+2. **U-Boot** runs the BSP's `boot.scr.uimg`, which reads the generation selector
+   on the FAT partition. It then loads that generation's FIT image and applies
+   the gateware's device-tree overlays.
+3. **Linux** starts the NixOS initrd, which mounts the root filesystem.
+4. **NixOS** activates the generation named on the kernel command line.
+
+The FIT holds the kernel, device tree, and initrd, not the root filesystem. The
+installer writes the first FIT and the system closure together. After that, the
+bootloader hook builds a FIT for each new generation.
+
+| Term | Meaning |
+| --- | --- |
+| eMMC | The board's built-in flash storage. |
+| Gateware | The configuration that defines the FPGA's hardware. |
+| Device tree (DTB) | A description of the hardware for Linux. DTBO files are overlays. |
+| FIT image | A U-Boot bundle of kernel, device tree, and initrd. |
+| System closure | A built NixOS system and all its Nix store dependencies. |
+| Generation | One built version of your NixOS configuration. |
+| Manifest | A file recording a generation's system, boot arguments, and checksums. |
+
+## Development
+
+```sh
+git clone https://github.com/xychelsea/nixos-beaglev-fire.git
+cd nixos-beaglev-fire
+nix develop
+```
+
+Nix only sees files that Git tracks, so `git add -N` any new file before
+building. Don't use `path:.` to get around this: it copies ignored private
+files into the store. `local/` and `artifacts/` are ignored working
+directories.
+
+| Path | Contents |
+| --- | --- |
+| `flake.nix` | All outputs. |
+| `modules/` | The board module (`default.nix`) and boot manager options (`bootloader.nix`). |
+| `configurations/` | The `minimal` and `btrfs` reference policies. |
+| `overlays/`, `packages/default.nix` | The `pkgs.beaglevFire` package scope. |
+| `packages/kernel/` | Vendor kernel source, patches, defconfig, and NixOS kernel options. |
+| `packages/fit-image/` | The FIT builder and U-Boot boot script for full systems. |
+| `packages/bootloader/` | `beaglev-fire-boot`, the on-board generation manager. |
+| `packages/installer/` | `beaglev-fire-installer`, the host installer. |
+| `packages/boot-test/` | A separate BusyBox diagnostic FIT. |
+| `templates/default/` | The configuration repository template. |
+| `tests/` | Checks, integration scripts, and on-board runtime checks. |
+
+### Flake outputs
+
+| Output | Contents |
+| --- | --- |
+| `nixosModules.{default,minimal,btrfs}` | See [above](#use-the-module-in-your-own-flake). `nixosModules.bootloader` holds only the boot manager options. |
+| `overlays.default` | Adds `pkgs.beaglevFire`. |
+| `templates.default` | Configuration repository template. |
+| `nixosConfigurations.beaglev-fire[-btrfs][-cross]` | Reference systems, native or cross-built from x86-64. They have no login credentials. |
+| `packages.x86_64-linux.{kernel,kernel-modules,kernel-config,source}` | The board kernel (also `default`) and its parts. |
+| `packages.x86_64-linux.{fit-image,fit-image-btrfs}` | FIT bundles for the cross reference systems. |
+| `packages.x86_64-linux.{installer,recovery-kit,boot-test}` | Host installer, recovery kit, and diagnostic FIT. `apps.x86_64-linux.installer` runs the installer. |
+| `packages.riscv64-linux.{kernel,kernel-config}` | The kernel built natively on the board. |
+| `legacyPackages.x86_64-linux.heavyChecks` | Kernel and full-system checks (see [Tests](#tests)). |
+| `legacyPackages.x86_64-linux.cacheRoot` | Everything pushed to the binary cache. |
+| `devShells.x86_64-linux.default` | Development tools. |
+
+Configurations that import the board module expose `system.build.fitImage`.
+Lifecycle-enabled configurations also expose
+`system.build.beaglevFireInstallSpec`.
+
+### Tests
+
+The pull-request checks don't compile the kernel. They cover:
+- `nix flake check`: evaluation, the Python unit tests, and FIT construction
+- shellcheck and actionlint
+- the template, evaluated as a separate flake
+
+Run them with:
+
+```sh
+bash tests/ci-fast.sh
+```
+
+The kernel configuration, BTF, and full cross-built installer systems are
+checked by:
+
+```sh
+nix build -L .#legacyPackages.x86_64-linux.heavyChecks
+```
+
+**Host, with sudo:** these integration tests use disposable loop devices.
+
+```sh
+nix develop --command python3 tests/run-fat-lifecycle.py
+nix build .#legacyPackages.x86_64-linux.heavyChecks.installer-systems -o result-installer-systems
+nix develop --command python3 tests/run-installer.py --systems result-installer-systems
+```
+
+GitHub Actions runs `ci-fast.sh` on every push and pull request. You start the
+**Full cross build** workflow manually. It runs all the checks above, builds
+both reference systems, and can push the cache root to Cachix (`push_cache`). No
+workflow touches a physical board.
+
+**Board Linux:** copy these scripts to the board and run them with `sudo bash`:
+- `tests/check-kernel-runtime.sh` checks BTF, pressure metrics, systemd-oomd,
+  SysRq, and BPF filesystem restrictions.
+- `tests/check-btrfs-runtime.sh` checks the Btrfs mounts, compression, device
+  errors, and a read-only scrub.
+
+When testing a kernel change, install it with `nixos-rebuild boot` while the
+previous system stays confirmed. Run both scripts, and your peripheral tests,
+before `mark-good`.
+
+## Known limitations
+
+Kernel type information, systemd filesystem restrictions, pressure metrics, and
+SysRq have passed physical checks. These limitations remain:
+
+| Area | Limitation |
+| --- | --- |
+| Memory pressure | systemd-oomd is active, but the reference system has no swap and pressure-based termination is untested. |
+| Flash probing | A udev rule calls a missing `mtd_probe` helper. eMMC boot is unaffected. |
+| Peripherals | GPIO startup warnings, USB disconnect events, and PCIe memory-assignment warnings need investigation. A successful boot doesn't validate peripherals. |
+| IPv6 | Routed IPv6 is untested. |
+
+Report problems using the repository's issue template. Include firmware versions
+and sanitized logs. Keep passwords, keys, and backups out of issues and Git.
+
+## License
+
+See [LICENSE](LICENSE) and [LICENSE-MIT](LICENSE-MIT).

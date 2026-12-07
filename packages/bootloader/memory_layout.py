@@ -1,13 +1,8 @@
-#!/usr/bin/env python3
 """Check a FIT bundle against RAM/reservations measured on the actual board.
 
 This checks supplied ranges, not their completeness: include HSS, OpenSBI,
 U-Boot code/stack/heap, gateware reservations and overlay load buffers.
 """
-import argparse
-import hashlib
-import json
-from pathlib import Path
 
 
 def number(value):
@@ -62,35 +57,3 @@ def check(manifest, layout):
                 raise ValueError(f"{current[0]} overlaps {other[0]}")
     return ranges
 
-
-def verify_files(bundle, manifest):
-    for name, info in manifest["files"].items():
-        if Path(name).name != name:
-            raise ValueError("Manifest filenames must be basenames")
-        data = (bundle / name).read_bytes()
-        if len(data) != info["bytes"] or hashlib.sha256(data).hexdigest() != info["sha256"]:
-            raise ValueError(f"Bundle checksum mismatch: {name}")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bundle", type=Path)
-    parser.add_argument("layout", type=Path)
-    args = parser.parse_args()
-    try:
-        manifest = json.loads((args.bundle / "manifest.json").read_text())
-        layout = json.loads(args.layout.read_text())
-        verify_files(args.bundle, manifest)
-        ranges = check(manifest, layout)
-    except (ValueError, KeyError, OSError, TypeError) as error:
-        parser.exit(1, f"Memory validation failed: {error}\n")
-    for name, start, end in ranges:
-        print(f"{name}: {start:#x}..{end:#x} (end exclusive)")
-    print("Supplied ranges and bundle hashes pass. Confirm reservations and runtime addresses on serial.")
-    print(f"setenv nixos_fit_addr {number(layout['fitAddress']):#x}")
-    print(f"setenv nixos_fdt_size {number(layout['fdtWorkspaceBytes']):#x}")
-    print(f"setenv nixos_script_addr {number(layout['scriptAddress']):#x}")
-
-
-if __name__ == "__main__":
-    main()
