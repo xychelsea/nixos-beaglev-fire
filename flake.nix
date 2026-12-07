@@ -1,6 +1,13 @@
 {
   description = "NixOS board support for BeagleV Fire";
 
+  nixConfig = {
+    extra-substituters = [ "https://nixos-beaglev-fire.cachix.org" ];
+    extra-trusted-public-keys = [
+      "nixos-beaglev-fire.cachix.org-1:CxnMtwcWTw/b36Es6qZYmYDu4bX+ji4cPMNqGpVwdXI="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixos-unstable/nixexprs.tar.zst";
 
@@ -98,32 +105,31 @@
         boot-test = bootTest.fit;
         fit-image = self.nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage;
         fit-image-btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.fitImage;
-        # buildEnv can need outputs (such as man pages) that its final symlink
-        # tree omits. Retain them so changing board settings can rebuild the
-        # system package list without recompiling otherwise cached packages.
-        release-build-inputs = pkgs.linkFarm "beaglev-fire-release-build-inputs" (
-          nixpkgs.lib.imap0 (index: path: { name = toString index; inherit path; })
-            (nixpkgs.lib.unique (nixpkgs.lib.concatMap (item: item.paths)
-              self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.path.chosenOutputs))
-        );
-        # A project-owned root can be pinned even when some dependencies are
-        # supplied by cache.nixos.org and therefore skipped by Cachix uploads.
-        release = pkgs.linkFarm "beaglev-fire-release" (
-          map (name: { inherit name; path = self.packages.${system}.${name}; }) [
-            "kernel" "kernel-modules" "kernel-config" "source" "installer"
-            "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs" "release-build-inputs"
-          ] ++ [
-            { name = "kernel-dev"; path = kernel.dev; }
-            { name = "ext4"; path = self.nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel; }
-            { name = "btrfs"; path = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.toplevel; }
-            { name = "dev-shell"; path = self.devShells.${system}.default; }
-            { name = "cross-stdenv"; path = crossPkgs.stdenv; }
-            # Public fixtures also retain the RISC-V lifecycle tooling used by
-            # real installations; disabled-by-default references omit it.
-            { name = "validation-systems"; path = self.checks.${system}.installer-systems; }
-          ]
-        );
       };
+
+      # Everything pushed to the binary cache, under one root so it can be pinned.
+      # cache.nixos.org has no RISC-V cross builds, so this also keeps the
+      # outputs that customised systems rebuild their package lists from
+      # (buildEnv inputs such as man pages, which its symlink tree omits).
+      legacyPackages.${system}.cacheRoot = let
+        btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config;
+        buildInputs = nixpkgs.lib.unique
+          (nixpkgs.lib.concatMap (item: item.paths) btrfs.system.path.chosenOutputs);
+      in pkgs.linkFarm "beaglev-fire-cache-root" (
+        map (name: { inherit name; path = self.packages.${system}.${name}; }) [
+          "kernel" "kernel-modules" "kernel-config" "source" "installer"
+          "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs"
+        ] ++ [
+          { name = "kernel-dev"; path = kernel.dev; }
+          { name = "ext4"; path = self.nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel; }
+          { name = "btrfs"; path = btrfs.system.build.toplevel; }
+          { name = "dev-shell"; path = self.devShells.${system}.default; }
+          { name = "cross-stdenv"; path = crossPkgs.stdenv; }
+          # Lifecycle-enabled fixtures retain the RISC-V boot tooling that
+          # real installations use; the reference systems leave it disabled.
+          { name = "validation-systems"; path = self.checks.${system}.installer-systems; }
+        ] ++ nixpkgs.lib.imap0 (index: path: { name = "build-input-${toString index}"; inherit path; }) buildInputs
+      );
 
       apps.${system}.installer = {
         type = "app";

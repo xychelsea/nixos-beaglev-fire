@@ -12,4 +12,4 @@ nix build --no-link -L \
   .#checks.x86_64-linux.fit-bundle \
   .#checks.x86_64-linux.lifecycle \
   .#checks.x86_64-linux.rebuild-rollback
-nix develop --command bash -c 'actionlint && shellcheck tests/ci-fast.sh tests/check-downstream.sh tests/check-btrfs-runtime.sh tests/clean-room.sh && bash tests/check-downstream.sh'
+nix develop --command bash -c 'actionlint && shellcheck tests/ci-fast.sh tests/check-downstream.sh tests/check-btrfs-runtime.sh && bash tests/check-downstream.sh'
