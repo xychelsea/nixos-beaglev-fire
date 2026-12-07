@@ -1,12 +1,9 @@
-import importlib.util
 from pathlib import Path
+import sys
 import unittest
 
-spec = importlib.util.spec_from_file_location(
-    "layout", Path(__file__).parents[1] / "tools/check-memory-layout.py"
-)
-layout_tool = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(layout_tool)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/bootloader"))
+import memory_layout as layout_tool  # noqa: E402
 
 
 class MemoryLayoutTests(unittest.TestCase):

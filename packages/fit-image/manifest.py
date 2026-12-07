@@ -3,7 +3,6 @@ import hashlib
 import json
 from pathlib import Path
 import struct
-import sys
 
 
 def properties(blob):
@@ -69,6 +68,3 @@ def make_manifest(directory, system, release, kernel, args):
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 
-
-if __name__ == "__main__":
-    make_manifest(*sys.argv[1:])

@@ -28,6 +28,6 @@ let
 in pkgs.runCommand "beaglev-fire-fit-bundle-tests" {
   nativeBuildInputs = [ pkgs.python3 pkgs.bash ];
 } ''
-  python3 ${./test_fit_bundle.py} ${bundle} ${./boot-script-harness.sh}
+  python3 ${./check_fit_bundle.py} ${bundle} ${./boot-script-harness.sh}
   touch "$out"
 ''
