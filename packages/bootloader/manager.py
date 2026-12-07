@@ -324,6 +324,15 @@ echo NixOS recovery failed; use serial or HSS recovery
 exit 1
 '''
 
+    @staticmethod
+    def selection_script(state):
+        return (f"setenv nixos_default {state['default']}\n"
+                f"setenv nixos_good {state['good'] or ''}\n"
+                f"setenv nixos_entries '{' '.join(sorted(state['entries']))}'\n")
+
+    def recovery_script(self, entry):
+        return self.settings_script() + self.files(entry)["nixos_boot.cmd"].read_text()
+
     def publish(self, desired):
         initial = desired["good"] is None and len(desired["entries"]) == 1 and not desired["retired"]
         if (not initial and desired["good"] not in desired["entries"]) or desired["default"] not in desired["entries"]:
@@ -337,14 +346,10 @@ exit 1
             if recovery_path.exists():
                 raise ValueError("Unconfirmed installation must not have a recovery script")
         else:
-            recovery = self.files(desired["entries"][desired["good"]])["nixos_boot.cmd"].read_text()
-            recovery_data = self.compiled(self.settings_script() + recovery)
+            recovery_data = self.compiled(self.recovery_script(desired["entries"][desired["good"]]))
             if not recovery_path.exists() or recovery_path.read_bytes() != recovery_data:
                 atomic(recovery_path, recovery_data)
-        selection = (f"setenv nixos_default {desired['default']}\n"
-                     f"setenv nixos_good {desired['good'] or ''}\n"
-                     f"setenv nixos_entries '{' '.join(sorted(desired['entries']))}'\n")
-        atomic(self.fat / "nixos/selection.scr", self.compiled(selection))
+        atomic(self.fat / "nixos/selection.scr", self.compiled(self.selection_script(desired)))
         command("sync", "-f", self.fat)
         json_write(self.home / "state.json", desired)
 

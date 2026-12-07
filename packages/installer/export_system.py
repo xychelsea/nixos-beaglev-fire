@@ -2,9 +2,10 @@
 
 The destination must not already exist. No board connection is made.
 """
-import hashlib
 from pathlib import Path
 import subprocess
+
+from storage import checksum, write_sums
 
 
 def export_closure(system, archive):
@@ -26,11 +27,6 @@ def export_update(system, destination):
     export_closure(system, archive)
     record = destination / "system-path"
     record.write_text(str(system) + "\n")
-    lines = []
-    for path in (archive, record):
-        with path.open("rb") as stream:
-            checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-        lines.append(f"{checksum}  {path.name}\n")
-    (destination / "SHA256SUMS").write_text("".join(lines))
+    write_sums(destination, {path.name: checksum(path) for path in (archive, record)})
     print(f"Exported {system} to {destination}")
 
