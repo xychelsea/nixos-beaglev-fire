@@ -54,26 +54,22 @@ let
     ++ [ { name = "DEBUG_INFO_SPLIT"; values = [ "n" null ]; } ]
     ++ [ { name = "MAGIC_SYSRQ_DEFAULT_ENABLE"; values = [ "0x0" ]; } ]
   ));
-in (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
-  installer = import ./installer.nix { inherit pkgs; };
-  installer-systems = import ./installer-systems.nix { inherit pkgs bsp; };
-  btrfs-configuration = import ./btrfs.nix { inherit pkgs bsp; };
-  # Parse the built RISC-V kernel's BTF, not just the requested config symbols.
-  kernel-btf = pkgs.runCommand "beaglev-fire-kernel-btf-check" {
-    nativeBuildInputs = [ pkgs.pahole ];
+in {
+# Cheap checks: evaluation, Python unit tests, and FIT serialization. These are
+# what `nix flake check` runs on every push.
+fast = (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
+  python-tests = pkgs.runCommand "beaglev-fire-python-tests" {
+    nativeBuildInputs = with pkgs; [ python3 ubootTools dtc gzip util-linux nix ];
   } ''
-    pahole -F btf -C task_struct ${kernel.dev}/vmlinux > "$out"
-    test -s "$out"
-  '';
-  rebuild-rollback = pkgs.runCommand "beaglev-fire-rebuild-rollback-test" {
-    nativeBuildInputs = [ pkgs.python3 ];
-  } ''
-    mkdir tests docs
-    cp ${./test_rebuild_rollback.py} tests/test_rebuild_rollback.py
-    cp ${../docs/maintenance.md} docs/maintenance.md
-    PYTHONPATH=${pkgs.nixos-rebuild-ng.src} python3 tests/test_rebuild_rollback.py -v
+    cp -r ${../packages} packages
+    cp -r ${./.} tests
+    cp -r ${../docs} docs
+    chmod -R u+w packages tests
+    # The rollback test runs the documented command against pinned nixos-rebuild.
+    PYTHONPATH=${pkgs.nixos-rebuild-ng.src} python3 -m unittest discover -s tests -p 'test_*.py' -v
     touch "$out"
   '';
+  btrfs-configuration = import ./btrfs.nix { inherit pkgs bsp; };
   lifecycle-configuration = assert lib.all (system:
     lib.all (a: a.assertion) system.config.assertions
     && system.config.boot.loader.external.enable
@@ -83,26 +79,30 @@ in (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
     builtins.seq lifecycleNative.config.system.build.toplevel.drvPath
     (builtins.seq lifecycleCross.config.system.build.toplevel.drvPath
       (pkgs.runCommand "beaglev-fire-lifecycle-configuration-check" {} "touch $out"));
-  lifecycle = import ./lifecycle.nix { inherit pkgs; };
   fit-bundle = import ./fit-bundle.nix { inherit pkgs; };
-  memory-layout = pkgs.runCommand "beaglev-fire-memory-layout-tests" {
-    nativeBuildInputs = [ pkgs.python3 ];
-  } ''
-    cp -r ${../packages} packages
-    cp -r ${./.} tests
-    python3 -m unittest discover -s tests -p 'test_memory_layout.py' -v
-    touch "$out"
-  '';
 
   configuration = assert configurationValid;
     builtins.seq native.config.system.build.toplevel.drvPath
     (builtins.seq cross.config.system.build.toplevel.drvPath
       (pkgs.runCommand "beaglev-fire-configuration-check" { } "touch $out"));
 
+};
+
+# Checks that build the kernel or full cross systems; run by full-build.yml.
+heavy = {
   kernel-features = pkgs.runCommand "beaglev-fire-kernel-features" {
     nativeBuildInputs = [ pkgs.python3 ];
   } ''
     python3 ${./kernel-config.py} ${kernel.configfile} ${requirements}
     touch "$out"
   '';
+  # Parse the built RISC-V kernel's BTF, not just the requested config symbols.
+  kernel-btf = pkgs.runCommand "beaglev-fire-kernel-btf-check" {
+    nativeBuildInputs = [ pkgs.pahole ];
+  } ''
+    pahole -F btf -C task_struct ${kernel.dev}/vmlinux > "$out"
+    test -s "$out"
+  '';
+  installer-systems = import ./installer-systems.nix { inherit pkgs bsp; };
+};
 }

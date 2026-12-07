@@ -45,6 +45,12 @@
       bootTest = crossPkgs.beaglevFire.bootTest;
 
       boardModule = import ./modules { inherit linux-src beagle-src; };
+      tests = import ./tests {
+        inherit pkgs kernel nixpkgs;
+        bsp = self;
+        native = self.nixosConfigurations.beaglev-fire;
+        cross = self.nixosConfigurations.beaglev-fire-cross;
+      };
       installer = import ./packages/installer { inherit pkgs; };
 
       reference = profile: cross: nixpkgs.lib.nixosSystem {
@@ -107,41 +113,43 @@
         fit-image-btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.fitImage;
       };
 
-      # Everything pushed to the binary cache, under one root so it can be pinned.
-      # cache.nixos.org has no RISC-V cross builds, so this also keeps the
-      # outputs that customised systems rebuild their package lists from
-      # (buildEnv inputs such as man pages, which its symlink tree omits).
-      legacyPackages.${system}.cacheRoot = let
-        btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config;
-        buildInputs = nixpkgs.lib.unique
-          (nixpkgs.lib.concatMap (item: item.paths) btrfs.system.path.chosenOutputs);
-      in pkgs.linkFarm "beaglev-fire-cache-root" (
-        map (name: { inherit name; path = self.packages.${system}.${name}; }) [
-          "kernel" "kernel-modules" "kernel-config" "source" "installer"
-          "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs"
-        ] ++ [
-          { name = "kernel-dev"; path = kernel.dev; }
-          { name = "ext4"; path = self.nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel; }
-          { name = "btrfs"; path = btrfs.system.build.toplevel; }
-          { name = "dev-shell"; path = self.devShells.${system}.default; }
-          { name = "cross-stdenv"; path = crossPkgs.stdenv; }
-          # Lifecycle-enabled fixtures retain the RISC-V boot tooling that
-          # real installations use; the reference systems leave it disabled.
-          { name = "validation-systems"; path = self.checks.${system}.installer-systems; }
-        ] ++ nixpkgs.lib.imap0 (index: path: { name = "build-input-${toString index}"; inherit path; }) buildInputs
-      );
+      legacyPackages.${system} = {
+        # Kernel and full-system checks, kept out of `nix flake check`. Build all
+        # of them with .#legacyPackages.x86_64-linux.heavyChecks, or one by name.
+        heavyChecks =
+          pkgs.linkFarm "beaglev-fire-heavy-checks" tests.heavy // tests.heavy;
+
+        # Everything pushed to the binary cache, under one root so it can be pinned.
+        # cache.nixos.org has no RISC-V cross builds, so this also keeps the
+        # outputs that customised systems rebuild their package lists from
+        # (buildEnv inputs such as man pages, which its symlink tree omits).
+        cacheRoot = let
+          btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config;
+          buildInputs = nixpkgs.lib.unique
+            (nixpkgs.lib.concatMap (item: item.paths) btrfs.system.path.chosenOutputs);
+        in pkgs.linkFarm "beaglev-fire-cache-root" (
+          map (name: { inherit name; path = self.packages.${system}.${name}; }) [
+            "kernel" "kernel-modules" "kernel-config" "source" "installer"
+            "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs"
+          ] ++ [
+            { name = "kernel-dev"; path = kernel.dev; }
+            { name = "ext4"; path = self.nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel; }
+            { name = "btrfs"; path = btrfs.system.build.toplevel; }
+            { name = "dev-shell"; path = self.devShells.${system}.default; }
+            { name = "cross-stdenv"; path = crossPkgs.stdenv; }
+            # Lifecycle-enabled fixtures retain the RISC-V boot tooling that
+            # real installations use; the reference systems leave it disabled.
+            { name = "validation-systems"; path = tests.heavy.installer-systems; }
+          ] ++ nixpkgs.lib.imap0 (index: path: { name = "build-input-${toString index}"; inherit path; }) buildInputs
+        );
+      };
 
       apps.${system}.installer = {
         type = "app";
         program = "${installer}/bin/beaglev-fire-installer";
       };
 
-      checks.${system} = import ./tests {
-        inherit pkgs kernel nixpkgs;
-        bsp = self;
-        native = self.nixosConfigurations.beaglev-fire;
-        cross = self.nixosConfigurations.beaglev-fire-cross;
-      };
+      checks.${system} = tests.fast;
 
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
