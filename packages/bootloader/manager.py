@@ -27,14 +27,7 @@ sys.path.insert(0, str(HERE / "fit" if (HERE / "fit").exists() else HERE.parent 
 sys.path.insert(0, str(HERE))
 from build import bootargs, build, compile_script, relative_path, script_bytes
 from manifest import make_manifest, properties
-try:
-    from memory_layout import check, number, overlaps, region
-except ModuleNotFoundError:
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("memory_layout", HERE.parent.parent / "tools/check-memory-layout.py")
-    memory = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(memory)
-    check, number, overlaps, region = memory.check, memory.number, memory.overlaps, memory.region
+from memory_layout import check, number, overlaps, region
 
 VERSION = 1
 OWNER = "beaglev-fire-boot-v1\n"

@@ -2,7 +2,6 @@
 import argparse
 from contextlib import contextmanager, ExitStack, nullcontext
 import fcntl
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,12 +15,10 @@ import uuid
 from storage import Storage, checksum, mounted, output, probe, read_json, run, save, tree_hashes
 from offline import OfflineManager, target_path
 from manager import Manager, BUNDLE_FILES, OWNER
+import export_system
 
 VERSION = 1
 MIB = 1024 * 1024
-export_module = importlib.util.spec_from_file_location("export_system", Path(__file__).resolve().parents[2] / "tools/export-system.py")
-export_system = importlib.util.module_from_spec(export_module)
-export_module.loader.exec_module(export_system)
 
 
 def validate_spec(spec):
