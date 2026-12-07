@@ -8,51 +8,15 @@ repository=$(git rev-parse --show-toplevel)
 source_path=$(nix flake archive --json --no-write-lock-file "git+file://$repository?shallow=1" | jq -er .path)
 test ! -e "$source_path/local"
 test ! -e "$source_path/artifacts"
+# The template must reject incomplete settings, then evaluate as a
+# separate owner repository for both supported filesystem profiles.
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
 cd "$temporary"
 nix flake init --template "path:$source_path#default"
-nix eval --json .#nixosConfigurations \
-  --override-input beaglev-fire "path:$source_path" --no-write-lock-file \
-  --apply 'systems: builtins.mapAttrs (_: system: {
-    build = system.pkgs.stdenv.buildPlatform.system;
-    host = system.pkgs.stdenv.hostPlatform.system;
-    root = system.config.fileSystems."/".fsType;
-    bootloader = system.config.boot.loader.beaglev-fire.enable;
-    toplevel = system.config.system.build.toplevel.drvPath;
-    fit = system.config.system.build.fitImage.drvPath;
-  }) systems' > evaluated.json
-jq -e '
-  ."beaglev-fire".build == "riscv64-linux" and
-  ."beaglev-fire-cross".build == "x86_64-linux" and
-  all(.[]; .host == "riscv64-linux" and .root == "ext4" and
-    .bootloader == false and (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))
-' evaluated.json
-echo 'Separate downstream flake evaluated successfully without local deployment files.'
-
-# Exercise the documented profile substitution in the same consumer repository.
-sed -i 's/beaglev-fire.nixosModules.minimal/beaglev-fire.nixosModules.btrfs/' flake.nix
-nix eval --json .#nixosConfigurations \
-  --override-input beaglev-fire "path:$source_path" --no-write-lock-file \
-  --apply 'systems: builtins.mapAttrs (_: system: {
-    root = system.config.fileSystems."/".fsType;
-    nixEarly = system.config.fileSystems."/nix".neededForBoot;
-    homeEarly = system.config.fileSystems."/home".neededForBoot;
-    toplevel = system.config.system.build.toplevel.drvPath;
-    fit = system.config.system.build.fitImage.drvPath;
-  }) systems' > btrfs.json
-jq -e 'all(.[]; .root == "btrfs" and .nixEarly and .homeEarly and
-  (.toplevel | endswith(".drv")) and (.fit | endswith(".drv")))' btrfs.json
-echo 'Separate downstream Btrfs profile evaluated successfully.'
-
-# The installer template must reject incomplete settings, then evaluate as a
-# separate owner repository for both supported filesystem profiles.
-mkdir installer
-cd installer
-nix flake init --template "path:$source_path#installer"
 if nix eval --raw .#nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel.drvPath \
   --override-input beaglev-fire "path:$source_path" --no-write-lock-file > invalid.log 2>&1; then
-  echo 'Unfilled installer template unexpectedly evaluated' >&2
+  echo 'Unfilled template unexpectedly evaluated' >&2
   exit 1
 fi
 grep -q 'Fill in' invalid.log
@@ -81,4 +45,4 @@ for profile in ext4 btrfs; do
   jq -e --arg profile "$profile" '.enabled and .passwordRequired and .root == $profile and
     (.spec | endswith(".drv")) and (.system | endswith(".drv"))' configured.json
 done
-echo 'Installer template rejects placeholders and evaluates both configured profiles.'
+echo 'Template rejects placeholders and evaluates both configured profiles.'

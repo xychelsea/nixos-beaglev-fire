@@ -1,9 +1,7 @@
 """Export a completed lifecycle-enabled system for authenticated offline import.
 
-Usage: python3 tools/export-system.py result-system artifacts/update-a
 The destination must not already exist. No board connection is made.
 """
-import argparse
 import hashlib
 from pathlib import Path
 import subprocess
@@ -36,17 +34,3 @@ def export_update(system, destination):
     (destination / "SHA256SUMS").write_text("".join(lines))
     print(f"Exported {system} to {destination}")
 
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("system", type=Path)
-    parser.add_argument("destination", type=Path)
-    args = parser.parse_args()
-    try:
-        export_update(args.system, args.destination)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        parser.exit(1, f"Export failed: {error}\n")
-
-
-if __name__ == "__main__":
-    main()

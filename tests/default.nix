@@ -88,7 +88,7 @@ in (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
   memory-layout = pkgs.runCommand "beaglev-fire-memory-layout-tests" {
     nativeBuildInputs = [ pkgs.python3 ];
   } ''
-    cp -r ${../tools} tools
+    cp -r ${../packages} packages
     cp -r ${./.} tests
     python3 -m unittest discover -s tests -p 'test_memory_layout.py' -v
     touch "$out"

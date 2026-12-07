@@ -8,7 +8,6 @@ nix build --no-link -L \
   .#checks.x86_64-linux.installer \
   .#checks.x86_64-linux.lifecycle-configuration \
   .#checks.x86_64-linux.public-api \
-  .#checks.x86_64-linux.downstream \
   .#checks.x86_64-linux.memory-layout \
   .#checks.x86_64-linux.fit-bundle \
   .#checks.x86_64-linux.lifecycle \

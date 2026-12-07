@@ -2,7 +2,7 @@
   description = "NixOS board support for BeagleV Fire";
 
   inputs = {
-    nixpkgs.url = "nixpkgs";
+    nixpkgs.url = "https://channels.nixos.org/nixos-unstable/nixexprs.tar.zst";
 
     linux-src = {
       url = "github:linux4microchip/linux/55905f25281084ccdd0de69b7ca74537ff698124";
@@ -35,9 +35,7 @@
       patchedSource = crossPkgs.beaglevFire.source;
       kernel = crossPkgs.beaglevFire.kernel;
 
-      bootTest = import ./boot-test.nix {
-        inherit pkgs crossPkgs kernel;
-      };
+      bootTest = crossPkgs.beaglevFire.bootTest;
 
       boardModule = import ./modules { inherit linux-src beagle-src; };
       installer = import ./packages/installer { inherit pkgs; };
@@ -50,7 +48,6 @@
     in {
       nixosModules = {
         default = boardModule;
-        beaglev-fire = boardModule;
         bootloader = import ./modules/bootloader.nix;
         minimal = import ./configurations/minimal.nix;
         btrfs = import ./configurations/btrfs.nix;
@@ -59,12 +56,8 @@
       overlays.default = import ./overlays { inherit linux-src beagle-src; };
 
       templates.default = {
-        path = ./templates/minimal;
-        description = "Minimal BeagleV Fire system with native and x86 cross configurations";
-      };
-      templates.installer = {
-        path = ./templates/installer;
-        description = "Owner-managed BeagleV Fire installation and updates; fill in board settings before building";
+        path = ./templates/default;
+        description = "BeagleV Fire system configuration; fill in board settings before installing";
       };
 
       nixosConfigurations = {
@@ -72,6 +65,18 @@
         beaglev-fire-cross = reference self.nixosModules.minimal true;
         beaglev-fire-btrfs = reference self.nixosModules.btrfs false;
         beaglev-fire-btrfs-cross = reference self.nixosModules.btrfs true;
+      };
+
+      # Native builds on the board itself.
+      packages.riscv64-linux = let
+        nativeBoard = (import nixpkgs {
+          system = "riscv64-linux";
+          overlays = [ self.overlays.default ];
+        }).beaglevFire;
+      in {
+        inherit (nativeBoard) kernel;
+        kernel-config = nativeBoard.kernel.configfile;
+        default = nativeBoard.kernel;
       };
 
       packages.${system} = {
@@ -91,7 +96,6 @@
         default = kernel;
 
         boot-test = bootTest.fit;
-        initramfs-test = bootTest.initramfs;
         fit-image = self.nixosConfigurations.beaglev-fire-cross.config.system.build.fitImage;
         fit-image-btrfs = self.nixosConfigurations.beaglev-fire-btrfs-cross.config.system.build.fitImage;
         # buildEnv can need outputs (such as man pages) that its final symlink
