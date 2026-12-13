@@ -7,6 +7,10 @@ on:
         description: "After all tests pass, push and pin the cache root on Cachix"
         type: boolean
         default: false
+      release_version:
+        description: "Optional release pin on main, e.g. v0.4.0-alpha.1 (requires push_cache)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -27,6 +31,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check release pin request
+        if: inputs.release_version != ''
+        env:
+          VERSION: ${{ inputs.release_version }}
+          PUBLISH_CACHE: ${{ inputs.push_cache }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$PUBLISH_CACHE" == true ]]
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9]+(\.[a-z0-9]+)*)?$ ]]
       - uses: cachix/install-nix-action@d698718aa798980d17dd749f03beae0b51183399 # v31
         with:
           extra_nix_config: |
@@ -74,6 +86,7 @@ jobs:
       - name: Test blank-eMMC initialization and installation
         run: |
           nix build .#boot-firmware -o result-boot-firmware
+          cp result-boot-firmware/firmware.json artifacts/ci/
           nix develop --command python3 tests/run-initialize.py --firmware result-boot-firmware --systems result-installer-systems 2>&1 | tee artifacts/ci/initialize.log
       - name: Build host installer and diagnostic recovery kit
         run: |
@@ -83,12 +96,19 @@ jobs:
         if: inputs.push_cache
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          VERSION: ${{ inputs.release_version }}
         run: |
           test -n "$CACHIX_AUTH_TOKEN" || { echo 'Configure the cache-scoped CACHIX_AUTH_TOKEN repository secret.' >&2; exit 1; }
           nix build .#legacyPackages.x86_64-linux.cacheRoot -o result-cache-root
           root=$(readlink -f result-cache-root)
           nix shell --inputs-from . nixpkgs#cachix --command cachix push nixos-beaglev-fire "$root"
           nix shell --inputs-from . nixpkgs#cachix --command cachix pin nixos-beaglev-fire cache-root "$root" --keep-revisions 3
+          echo "$root" > artifacts/ci/cache-root.txt
+          if [[ -n "$VERSION" ]]; then
+            pin="$VERSION-${GITHUB_SHA:0:12}"
+            nix shell --inputs-from . nixpkgs#cachix --command cachix pin nixos-beaglev-fire "$pin" "$root" --keep-revisions 1
+            echo "$pin" > artifacts/ci/release-pin.txt
+          fi
       - name: Record final runner capacity
         if: always()
         run: |

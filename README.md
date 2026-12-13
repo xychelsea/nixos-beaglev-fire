@@ -80,8 +80,18 @@ Don't paste HSS or U-Boot commands into a Linux shell. Values written as
 
 ## Quick start
 
-These steps summarise the installation. Each one is covered in detail
-[below](#install).
+Start on the host with the full commit from the
+[prerelease notes](https://github.com/xychelsea/nixos-beaglev-fire/releases).
+Use the same revision for the installer, boot firmware and your configuration.
+
+```sh
+revision=REPLACE_WITH_FULL_BSP_COMMIT
+bsp="github:xychelsea/nixos-beaglev-fire/$revision"
+```
+
+The [binary cache](#binary-cache) can save you a long cross-build. Enable it
+before building the firmware or your system. Then follow the [installation
+steps](#install).
 
 1. For blank eMMC, [initialize it first](#initialize-blank-emmc). Otherwise,
    record the existing partitions. Record the FAT UUID and U-Boot memory layout.
@@ -117,12 +127,10 @@ It uses a Nix-built host tool, then the same configuration template and
 `nixos-install` workflow as an existing-layout installation. HSS and compatible
 gateware must already work. It does not repair or program gateware.
 
-**Host, a BSP checkout:** pin the revision you intend to test and build the
-boot foundation. All commands in this section run from that checkout unless
-labelled otherwise. `bsp` can also be a revision-pinned GitHub flake URL.
+**Host, an empty working directory** — Set `bsp` as shown in
+[Quick start](#quick-start). Keep the initialization files in this directory.
 
 ```sh
-bsp="git+file://$PWD"
 nix build "$bsp#boot-firmware" -o result-boot-firmware
 mkdir -p artifacts
 ```
@@ -138,6 +146,7 @@ old session. Unmount any automatically mounted partitions.
 
 ```sh
 lsblk -o NAME,TRAN,SERIAL,SIZE,FSTYPE,MOUNTPOINTS
+ls -l /dev/disk/by-id/usb-*
 device=/dev/disk/by-id/REPLACE_WITH_BOARD_STORAGE_ID
 serial=REPLACE_WITH_USB_SERIAL
 sudo -v
@@ -166,10 +175,13 @@ separate hardware boot areas.
 Apply the reviewed plan and verify it:
 
 ```sh
+sudo -v
 nix run "$bsp#installer" -- initialize --plan artifacts/initialize.json \
   --confirm-device "$serial"
+sudo -v
 nix run "$bsp#installer" -- verify-initialization --plan artifacts/initialize.json \
   --confirm-device "$serial"
+receipt=$(realpath artifacts/initialize.json.receipt.json)
 sudo cat artifacts/initialize.json.receipt.json
 ```
 
@@ -208,7 +220,9 @@ instead. Run it from your configuration directory, with the absolute receipt
 path and the recorded identifiers:
 
 ```sh
-receipt=/ABSOLUTE/PATH/TO/artifacts/initialize.json.receipt.json
+root_partuuid=REPLACE_WITH_ROOT_PARTUUID
+firmware_partuuid=REPLACE_WITH_FIRMWARE_PARTUUID
+sudo -v
 nix run "$bsp#installer" -- plan --device "$device" \
   --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
   --initialized "$receipt" --bundle artifacts/install-bundle \
@@ -314,7 +328,9 @@ password_hash_file="$HOME/beaglev-fire-password.hash"
 Never put passwords, hashes, or private keys in Nix files, Git, logs, or command
 arguments.
 
-**Binary cache.** The project's Cachix cache holds prebuilt kernels and
+#### Binary cache
+
+The project's Cachix cache holds prebuilt kernels and
 reference systems. Nix offers it for commands run directly against the BSP, such
 as `nix run "$bsp#installer"`, but not for builds of your own flake. To enable it
 for every build, run:
@@ -363,6 +379,7 @@ usbdmsc
 
 ```sh
 lsblk -o NAME,TRAN,SERIAL,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
+ls -l /dev/disk/by-id/usb-*
 ```
 
 Set these variables from that output, and unmount any partitions the host
@@ -413,6 +430,7 @@ restored from it.
 **Host, your configuration directory:**
 
 ```sh
+sudo -v
 nix run "$bsp#installer" -- install --plan artifacts/install-plan.json \
   --confirm-device "$serial" --password-hash-file "$password_hash_file"
 ```
@@ -918,8 +936,10 @@ nix develop --command python3 tests/run-installer.py --systems result-installer-
 
 GitHub Actions runs `ci-fast.sh` on every push and pull request. You start the
 **Full cross build** workflow manually. It runs all the checks above, builds
-both reference systems, and can push the cache root to Cachix (`push_cache`). No
-workflow touches a physical board.
+both reference systems, and can push the cache root to Cachix (`push_cache`).
+For a release, run it on `main` with `push_cache` enabled and set
+`release_version` to the intended tag. This keeps a separate cache pin for
+that version and commit. All disk tests use disposable images.
 
 **Board Linux:** copy these scripts to the board and run them with `sudo bash`:
 - `tests/check-kernel-runtime.sh` checks BTF, pressure metrics, systemd-oomd,
