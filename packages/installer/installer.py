@@ -16,6 +16,7 @@ from storage import Storage, checksum, mounted, output, probe, read_json, run, s
 from offline import OfflineManager, target_path
 from manager import Manager, BUNDLE_FILES, OWNER
 import export_system
+import initialize
 
 VERSION = 1
 MIB = 1024 * 1024
@@ -213,10 +214,15 @@ def trusted_source(spec, bundle):
         yield
 
 
-def make_plan(storage, bundle, backup, destination, *, reuse_backup=False):
+def make_plan(storage, bundle, backup, destination, *, reuse_backup=False, initialized=None):
     spec, bundle_hash = verify_bundle(bundle)
-    record = storage.validate_backup(backup, current=not reuse_backup)
-    if probe(storage.nodes[storage.root_uuid], "TYPE") not in ("ext4", "btrfs"):
+    if initialized:
+        if backup or reuse_backup:
+            raise ValueError("Initialization receipt and backup are separate installation modes")
+        record = initialize.validate_receipt(storage, initialized, pristine=True)
+    else:
+        record = storage.validate_backup(backup, current=not reuse_backup)
+    if not initialized and probe(storage.nodes[storage.root_uuid], "TYPE") not in ("ext4", "btrfs"):
         raise ValueError("Select the existing ext4 or Btrfs root partition, not the boot payload")
     if storage.record["firmwareUUID"].lower() != spec["bootSettings"]["firmwareUUID"].lower():
         raise ValueError("Bundle FAT UUID does not match this board")
@@ -240,11 +246,15 @@ def make_plan(storage, bundle, backup, destination, *, reuse_backup=False):
             raise ValueError("Insufficient FAT space without deleting preserved files")
     plan = {"version": VERSION, "device": str(storage.device), "identity": storage.record,
             "bundle": str(Path(bundle).resolve()), "bundleSha256": bundle_hash,
-            "backup": str(Path(backup).resolve()), "backupSha256": checksum(Path(backup) / "backup.json"),
+            "backup": str(Path(backup).resolve()) if backup else None,
+            "backupSha256": checksum(Path(backup) / "backup.json") if backup else None,
             "reuseBackup": reuse_backup,
             "profile": validate_spec(spec), "newRootUUID": str(uuid.uuid4()), "ownership": ownership,
             "erases": "Only the selected root filesystem; verified BSP-owned boot files are replaced",
             "preserves": "GPT, other partitions, vendor FAT files, and eMMC boot0/boot1"}
+    if initialized:
+        plan["initialized"] = str(Path(initialized).resolve())
+        plan["initializedSha256"] = checksum(initialized)
     destination = Path(destination)
     if destination.exists():
         raise ValueError("Use a new plan filename")
@@ -265,9 +275,16 @@ class Installation:
         self.storage = Storage(p["device"], p["identity"]["rootPartuuid"], p["identity"]["firmwarePartuuid"], test_image=test_image)
         self.bundle = Path(p["bundle"])
         self.spec, bundle_hash = verify_bundle(self.bundle)
-        if bundle_hash != p["bundleSha256"] or checksum(Path(p["backup"]) / "backup.json") != p["backupSha256"]:
+        if bundle_hash != p["bundleSha256"]:
             raise ValueError("Plan inputs have changed")
-        backup = read_json(Path(p["backup"]) / "backup.json")
+        if p.get("initialized"):
+            if p.get("backup") or p.get("reuseBackup") or checksum(p["initialized"]) != p["initializedSha256"]:
+                raise ValueError("Initialization receipt changed or conflicting backup mode")
+            backup = read_json(p["initialized"])
+        else:
+            if checksum(Path(p["backup"]) / "backup.json") != p["backupSha256"]:
+                raise ValueError("Plan inputs have changed")
+            backup = read_json(Path(p["backup"]) / "backup.json")
         if p["identity"] != backup["identity"] or p["profile"] != validate_spec(self.spec):
             raise ValueError("Plan does not match its backup or filesystem specification")
         if str(uuid.UUID(p["newRootUUID"])) != p["newRootUUID"]:
@@ -391,7 +408,8 @@ class Installation:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # The prepared phase checks the full device immediately before
             # formatting. Do not read the entire HSS device twice in one run.
-            backup = s.validate_backup(p["backup"])
+            backup = (initialize.validate_receipt(s, p["initialized"]) if p.get("initialized")
+                      else s.validate_backup(p["backup"]))
             if self.journal_path.exists():
                 if not (resume or verify_only):
                     raise ValueError("Installation already started; use resume or verify")
@@ -402,7 +420,7 @@ class Installation:
                 if self.journal["planSha256"] != checksum(self.path):
                     raise ValueError("Installation plan changed")
                 if self.journal["phase"] == "formatting":
-                    raise ValueError("Formatting was interrupted; restore the backup before a new installation")
+                    raise ValueError("Formatting was interrupted; restore the backup or explicitly reinitialize before a new installation")
                 if verify_only and self.journal["phase"] != "complete":
                     raise ValueError("Installation is not complete; use resume")
             else:
@@ -411,7 +429,11 @@ class Installation:
                 self.journal = {"version": VERSION, "planSha256": checksum(self.path), "phase": "prepared"}
                 self.checkpoint("prepared")
             if self.journal["phase"] == "prepared":
-                s.validate_backup(p["backup"], current=not p.get("reuseBackup", False))
+                if p.get("initialized"):
+                    initialize.validate_receipt(s, p["initialized"], pristine=True, install_plan=self.path)
+                    initialize.claim_receipt(p["initialized"], self.path)
+                else:
+                    s.validate_backup(p["backup"], current=not p.get("reuseBackup", False))
                 if audit_fat(s, self.spec["bootSettings"]) != p["ownership"]:
                     raise ValueError("Boot ownership differs from the reviewed plan")
                 s.recheck(p["identity"])
@@ -462,8 +484,12 @@ def main():
         sub.add_argument("--firmware-partuuid", required=True)
         if action in ("backup", "plan"):
             sub.add_argument("--output", required=True)
-        if action in ("plan", "restore"):
+        if action == "restore":
             sub.add_argument("--backup", required=True)
+        if action == "plan":
+            source = sub.add_mutually_exclusive_group(required=True)
+            source.add_argument("--backup")
+            source.add_argument("--initialized", help="Receipt from verified fresh initialization")
         if action == "plan":
             sub.add_argument("--bundle", required=True)
             sub.add_argument("--reuse-backup", action="store_true",
@@ -477,6 +503,27 @@ def main():
         sub.add_argument("--confirm-device", required=True)
         if action != "verify":
             sub.add_argument("--password-hash-file", required=True)
+    for action in ("plan-initialize", "backup-disk", "restore-disk"):
+        sub = commands.add_parser(action)
+        sub.add_argument("--device", required=True)
+        if action != "restore-disk":
+            sub.add_argument("--output", required=True)
+        if action == "plan-initialize":
+            sub.add_argument("--firmware", required=True)
+            sub.add_argument("--replace", action="store_true")
+            policy = sub.add_mutually_exclusive_group()
+            policy.add_argument("--backup")
+            policy.add_argument("--discard-existing-data", action="store_true")
+        if action == "restore-disk":
+            sub.add_argument("--backup", required=True)
+            sub.add_argument("--confirm-device", required=True)
+            sub.add_argument("--resume", action="store_true")
+    for action in ("initialize", "verify-initialization"):
+        sub = commands.add_parser(action)
+        sub.add_argument("--plan", required=True)
+        sub.add_argument("--confirm-device", required=True)
+        if action == "initialize":
+            sub.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     if args.action not in ("export", "export-update") and os.geteuid() != 0:
         os.execvp("sudo", ["sudo", "-n", "env", "PATH=" + os.environ["PATH"], sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
@@ -486,6 +533,19 @@ def main():
             export_bundle(args.spec, args.output)
         elif args.action == "export-update":
             export_system.export_update(args.system, args.output)
+        elif args.action in ("initialize", "verify-initialization"):
+            initialize.Initialization(args.plan).execute(args.confirm_device,
+                resume=getattr(args, "resume", False), verify_only=args.action == "verify-initialization")
+        elif args.action in ("plan-initialize", "backup-disk", "restore-disk"):
+            disk = initialize.Disk(args.device)
+            with disk.locked():
+                if args.action == "plan-initialize":
+                    initialize.plan_initialize(disk, args.firmware, args.output,
+                        replace=args.replace, backup=args.backup, discard=args.discard_existing_data)
+                elif args.action == "backup-disk":
+                    initialize.backup_disk(disk, args.output)
+                else:
+                    initialize.restore_disk(disk, args.backup, args.confirm_device, resume=args.resume)
         elif args.action in ("install", "resume", "verify"):
             Installation(args.plan).execute(getattr(args, "password_hash_file", None), args.confirm_device,
                                            resume=args.action == "resume", verify_only=args.action == "verify")
@@ -497,7 +557,7 @@ def main():
                 elif args.action == "backup":
                     storage.backup(args.output)
                 elif args.action == "plan":
-                    make_plan(storage, args.bundle, args.backup, args.output, reuse_backup=args.reuse_backup)
+                    make_plan(storage, args.bundle, args.backup, args.output, reuse_backup=args.reuse_backup, initialized=args.initialized)
                 else:
                     storage.restore(args.backup, args.confirm_device, resume=args.resume)
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.CalledProcessError) as error:

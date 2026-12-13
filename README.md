@@ -10,10 +10,12 @@ the following:
   back, and recover a system you configure yourself
 
 The board pairs RISC-V cores with an FPGA. This BSP keeps the vendor firmware
-(HSS, OpenSBI, U-Boot) and FPGA gateware as they are.
+(HSS and OpenSBI) and FPGA gateware as they are. The optional initialization
+step installs a source-built U-Boot payload on eMMC.
 
 > **Warning:** Installation replaces the operating system on the selected root
-> partition. Keep a verified eMMC backup and working serial access. This project
+> partition. Whole-device initialization replaces the partition layout too.
+> Keep a verified backup of data you need and working serial access. This project
 > has been physically tested on one board and is not ready for production use.
 
 **Contents:** [What works](#what-works) · [Before you begin](#before-you-begin) ·
@@ -34,10 +36,13 @@ These features have been tested:
   back to a previous configuration.
 - Cross-compiling on an x86-64 Linux host for the RISC-V board.
 
+The new [blank-eMMC workflow](#initialize-blank-emmc) prepares a three-partition
+layout and U-Boot before installing NixOS. It is experimental: disposable-disk
+checks do not establish that its newly built U-Boot boots on physical hardware.
+
 These are not supported:
-- **Storage layout:** the installer works only with the board's existing
-  three-partition eMMC layout. It never repartitions the device or replaces
-  firmware. Encryption, swap, and custom partition layouts are not supported.
+- **Storage layout:** encryption, swap, and custom partition layouts. Ordinary
+  installs preserve the layout; only explicit initialization repartitions it.
 - **Automatic recovery:** a hung kernel is not recovered from automatically.
 - **Installer image:** there is no standalone installer image. Installation
   runs on a host and writes to the eMMC through the board's HSS USB storage
@@ -52,10 +57,11 @@ You need:
 - An **x86-64 Linux host** with Nix and Git, with the `nix-command` and `flakes`
   experimental features enabled. Other host architectures are not validated.
 - A BeagleV Fire with network access and the tested vendor firmware: HSS
-  `0.99.36-BVF-0.3.0`, OpenSBI `1.2`, U-Boot
-  `2025.07-linux4microchip+fpga-2025.10-g39c0ca7a59bc`.
+  `0.99.36-BVF-0.3.0` and OpenSBI `1.2`. Existing-layout installs were tested
+  with U-Boot `2025.07-linux4microchip+fpga-2025.10-g39c0ca7a59bc`; blank-eMMC
+  initialization supplies its own U-Boot build for physical validation.
 - A serial connection at 115200 baud and a way to reset the board.
-- Administrator access on the host and on the board's existing system.
+- Administrator access on the host, and on the board if it already runs Linux.
 - Disk space for builds, exported systems, and a full eMMC backup. A backup of
   the 16 GB eMMC alone needs about 16 GB.
 
@@ -76,12 +82,14 @@ Don't paste HSS or U-Boot commands into a Linux shell. Values written as
 These steps summarise the installation. Each one is covered in detail
 [below](#install).
 
-1. Record the board's partitions, FAT UUID, and U-Boot memory layout.
+1. For blank eMMC, [initialize it first](#initialize-blank-emmc). Otherwise,
+   record the existing partitions. Record the FAT UUID and U-Boot memory layout.
 2. Create your configuration repository from the template, then fill in
    `board-settings.nix` and `memory-layout.json`.
 3. Build an installation spec, then export an installation bundle.
 4. In HSS, run `usbdmsc` to expose the eMMC to the host.
-5. Back up the eMMC with the installer, then write an installation plan.
+5. Write an installation plan using either an existing-system backup or the
+   receipt from fresh initialization.
 6. Install from the plan, then verify the result.
 7. Boot the board, check the system, then run `beaglev-fire-boot mark-good`.
 
@@ -94,14 +102,120 @@ The installer writes a system from **your own configuration repository**. That
 repository holds your board settings and services; the BSP supplies hardware
 support and tools.
 
-The installer replaces the selected root filesystem and any BSP-owned boot
-files. It keeps the following:
+Once the boot foundation exists, the normal installation step replaces the
+selected root filesystem and any BSP-owned boot files. It keeps the following:
 - the partition table
 - the boot payload
 - the vendor FAT files
 - the protected eMMC boot areas
 
+### Initialize blank eMMC
+
+Skip this section if you want to preserve the board's current partition layout.
+It uses a Nix-built host tool, then the same configuration template and
+`nixos-install` workflow as an existing-layout installation. HSS and compatible
+gateware must already work. It does not repair or program gateware.
+
+**Host, a BSP checkout:** pin the revision you intend to test and build the
+boot foundation. All commands in this section run from that checkout unless
+labelled otherwise. `bsp` can also be a revision-pinned GitHub flake URL.
+
+```sh
+bsp="git+file://$PWD"
+nix build "$bsp#boot-firmware" -o result-boot-firmware
+mkdir -p artifacts
+```
+
+The package contains a Microchip U-Boot build, its HSS-formatted payload, setup
+scripts, source references, and licenses. Its manifest records that physical
+validation is still pending. Keep the result link until installation finishes.
+
+Connect serial at 115200 baud with `nix-shell -p picocom` as shown below.
+**HSS, serial console:** interrupt startup, then run `mmc` and `usbdmsc`.
+**Host:** identify the newly exposed eMMC; never infer its device name from an
+old session. Unmount any automatically mounted partitions.
+
+```sh
+lsblk -o NAME,TRAN,SERIAL,SIZE,FSTYPE,MOUNTPOINTS
+device=/dev/disk/by-id/REPLACE_WITH_BOARD_STORAGE_ID
+serial=REPLACE_WITH_USB_SERIAL
+sudo -v
+nix run "$bsp#installer" -- plan-initialize --device "$device" \
+  --firmware result-boot-firmware --output artifacts/initialize.json
+```
+
+Planning does not write the device. It checks every byte before accepting media
+as blank; an absent filesystem signature alone is insufficient. Read the
+printed plan. It creates a 4 MiB U-Boot payload partition, a 512 MiB FAT32 boot
+partition, and a root partition using the remaining space. The first partition
+uses the vendor HSS partition type, even though disk tools label it “BIOS boot.”
+
+For an existing or damaged disk, the command refuses to proceed without
+`--replace`. To preserve its current contents, first run `backup-disk --device
+"$device" --output /YOUR/PRIVATE/BACKUP`, then add `--replace --backup
+/YOUR/PRIVATE/BACKUP` to `plan-initialize`. Existing verified installer backups
+containing `emmc.img` and `backup.json` can also be used if they match the disk.
+If no data needs preserving, use `--replace --discard-existing-data` instead.
+Initialization is not a secure erase. It does not write SPI flash or eMMC's
+separate hardware boot areas.
+
+Apply the reviewed plan and verify it:
+
+```sh
+nix run "$bsp#installer" -- initialize --plan artifacts/initialize.json \
+  --confirm-device "$serial"
+nix run "$bsp#installer" -- verify-initialization --plan artifacts/initialize.json \
+  --confirm-device "$serial"
+sudo cat artifacts/initialize.json.receipt.json
+```
+
+Keep the plan, journal, and receipt. If interrupted, repeat `initialize` with
+`--resume`; it rechecks the device before replaying an unfinished stage.
+Initialization cannot resume after NixOS installation has claimed its receipt.
+
+**HSS:** leave USB storage mode, then run `mmc` and `boot`. **U-Boot:** inspect
+`version`, `bdinfo`, `printenv`, and `lmb dump all` if available. The setup script
+reports that NixOS is not installed yet. Confirm MMC partition mapping and
+record the [memory map](#memory-map), including overlay buffers. The default
+firmware searches MMC device 0; confirm `0:2` on your board instead of assuming it.
+Do not change the saved environment or gateware during this test.
+
+Continue with steps 2 and 3 below to create and build your configuration. Use the
+receipt's `identity.firmwareUUID` in `board-settings.nix`; the same value is in
+`artifacts/initialize.json.disk-settings.nix` if you prefer to copy and import
+that nonsecret Nix file. Record `identity.rootPartuuid` and
+`identity.firmwarePartuuid` for the installation command. No partition IDs need
+to be guessed before initialization.
+
+Return to HSS USB storage mode and recheck the device identity. In step 4, skip
+creating a backup of the newly initialized root and use this plan command
+instead. Run it from your configuration directory, with the absolute receipt
+path and the recorded identifiers:
+
+```sh
+receipt=/ABSOLUTE/PATH/TO/artifacts/initialize.json.receipt.json
+nix run "$bsp#installer" -- plan --device "$device" \
+  --root-partuuid "$root_partuuid" --firmware-partuuid "$firmware_partuuid" \
+  --initialized "$receipt" --bundle artifacts/install-bundle \
+  --output artifacts/install-plan.json
+```
+
+Steps 5 and 6 install and confirm NixOS normally. The first generation starts
+unconfirmed; a recovery generation exists only after a successful `mark-good`.
+Later rebuilds do not repartition eMMC or replace the U-Boot payload.
+
+**Whole-device recovery:** if you chose a full backup, `restore-disk --device
+"$device" --backup /YOUR/PRIVATE/BACKUP --confirm-device "$serial"` restores the
+entire exposed user area, including GPT. Use `--resume` after interruption;
+matching ranges are verified and skipped. This differs from the existing
+`restore` command, which preserves GPT and restores only root and FAT.
+If root formatting was interrupted, restore that backup or explicitly initialize
+a new replacement plan; do not bypass the installation journal's refusal.
+
 ### 1. Inspect the board
+
+For newly initialized storage, use the receipt and U-Boot inspection above;
+there is no board Linux to inspect yet.
 
 **Host, any directory:** open the serial console. `/dev/ttyACM0` is an example.
 If the port needs root, run the resolved `picocom` binary through sudo inside
@@ -697,6 +811,21 @@ bootloader hook builds a FIT for each new generation.
 | Manifest | A file recording a generation's system, boot arguments, and checksums. |
 
 ## Development
+
+The `boot-firmware` package builds the eMMC boot foundation from pinned sources.
+Its payload and FAT setup scripts are separate from per-generation FIT images.
+To test initialization and full-device recovery on disposable loop disks:
+
+```sh
+nix build .#boot-firmware -o result-boot-firmware
+nix build .#legacyPackages.x86_64-linux.heavyChecks.installer-systems -o result-installer-systems
+sudo -v
+nix develop --command python3 tests/run-initialize.py --firmware result-boot-firmware --systems result-installer-systems
+```
+
+The full-build CI workflow runs this test for ext4 and Btrfs. Physical validation
+must separately cover U-Boot startup, gateware overlays, first boot, updates,
+rollback, and recovery before claiming blank-eMMC support for a firmware version.
 
 ```sh
 git clone https://github.com/xychelsea/nixos-beaglev-fire.git

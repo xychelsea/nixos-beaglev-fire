@@ -94,6 +94,7 @@
 
       packages.${system} = {
         inherit kernel installer;
+        boot-firmware = import ./packages/boot-firmware { inherit pkgs crossPkgs beagle-src; };
         recovery-kit = pkgs.runCommand "beaglev-fire-recovery-kit" {} ''
           mkdir -p $out/bin $out/diagnostics
           ln -s ${installer}/bin/beaglev-fire-installer $out/bin/beaglev-fire-installer
@@ -129,7 +130,7 @@
         in pkgs.linkFarm "beaglev-fire-cache-root" (
           map (name: { inherit name; path = self.packages.${system}.${name}; }) [
             "kernel" "kernel-modules" "kernel-config" "source" "installer"
-            "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs"
+            "recovery-kit" "boot-test" "fit-image" "fit-image-btrfs" "boot-firmware"
           ] ++ [
             { name = "kernel-dev"; path = kernel.dev; }
             { name = "ext4"; path = self.nixosConfigurations.beaglev-fire-cross.config.system.build.toplevel; }

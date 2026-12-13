@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 
 def run(*args, **kwargs):
@@ -127,14 +128,24 @@ class Storage:
         with self.device.open("rb") as handle:
             if not stat.S_ISBLK(os.fstat(handle.fileno()).st_mode):
                 raise ValueError("Expected a block device")
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # udev briefly locks newly discovered/repartitioned devices. Wait
+            # for that work, but never wait indefinitely on another installer.
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise ValueError("Device is busy; retry after the other operation finishes") from None
+                    time.sleep(0.05)
             self.locked_rdev = os.fstat(handle.fileno()).st_rdev
             try:
                 yield
             finally:
                 del self.locked_rdev
 
-    def inspect(self):
+    def inspect_device(self):
         if not stat.S_ISBLK(self.device.stat().st_mode):
             raise ValueError("Expected a block device")
         if hasattr(self, 'locked_rdev') and self.device.stat().st_rdev != self.locked_rdev:
@@ -160,6 +171,10 @@ class Storage:
         for path in [self.device.resolve(), *(Path(p["path"]) for p in children)]:
             if any((Path('/sys/class/block') / path.name / 'holders').iterdir()):
                 raise ValueError("Device has active holders")
+        return disk, serial
+
+    def inspect(self):
+        disk, serial = self.inspect_device()
         table = json.loads(output("sfdisk", "--json", self.device))["partitiontable"]
         if table["label"] != "gpt" or table["unit"] != "sectors":
             raise ValueError("Only existing GPT layouts are supported")
