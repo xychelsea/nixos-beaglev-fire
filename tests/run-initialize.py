@@ -74,6 +74,8 @@ def check(firmware, base, spec=None):
                 raise AssertionError('Missing FAT interruption')
         assert all(node.parent == Path('/dev') for node in initializer.nodes)
         initializer.execute(serial, resume=True)
+        # The receipt must match the backing image, even after a fresh attachment.
+        assert read_json(initializer.receipt_path)['protected'] == initializer.storage.protected(image)
         before = checksum(image)
         initializer.execute(serial, verify_only=True)
         assert before == checksum(image), 'Verification wrote to the disk'
@@ -113,6 +115,11 @@ def check(firmware, base, spec=None):
             Installation(install_plan, test_image=True).execute(None, serial, verify_only=True)
             assert before == checksum(image), 'Installation verify wrote to disk'
             rejected(lambda: initializer.execute(serial, resume=True), 'installation has started')
+        # Model an older payload for the replacement test.
+        with initializer.nodes[0].open('r+b') as stream:
+            stream.write(b'old payload')
+            stream.flush()
+            os.fsync(stream.fileno())
         backup = base / 'backup'
         with disk.locked():
             init.backup_disk(disk, backup)
@@ -121,7 +128,16 @@ def check(firmware, base, spec=None):
         with disk.locked(), redirect_stdout(io.StringIO()):
             rejected(lambda: init.plan_initialize(disk, firmware, replacement), 'not demonstrably blank')
             init.plan_initialize(disk, firmware, replacement, replace=True, backup=backup)
-        init.Initialization(replacement, test_image=True).execute(serial)
+        replacement_init = init.Initialization(replacement, test_image=True)
+        def cache_old_payload(self, value):
+            checkpoint(self, value)
+            if value == 'payload':
+                # A read through the whole disk can cache data that is about
+                # to change through the independent partition device.
+                checksum(self.disk.device, 0, 5 * init.MIB)
+        with patch.object(init.Initialization, 'checkpoint', cache_old_payload):
+            replacement_init.execute(serial)
+        assert read_json(replacement_init.receipt_path)['protected'] == replacement_init.storage.protected(image)
         actual_copy = init.copy_range
         copies = 0
         def interrupt_restore(*args):

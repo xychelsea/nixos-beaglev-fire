@@ -302,7 +302,14 @@ class Initialization:
                 self.checkpoint('fat')
             payload = (self.firmware / 'payload.bin').read_bytes()
             expected_payload = hashlib.sha256(payload + bytes(4 * MIB - len(payload))).hexdigest()
-            if checksum(self.nodes[0], 0, 4 * MIB) != expected_payload:
+            # The partition and its parent have separate block caches. The
+            # receipt hashes the parent, so verify that view of the payload too.
+            if self.journal['phase'] == 'fat':
+                run('blockdev', '--flushbufs', self.nodes[0])
+                run('blockdev', '--flushbufs', self.disk.kernel_device())
+            offset = self.plan['partitions'][0]['start'] * self.plan['identity']['sectorBytes']
+            if (checksum(self.nodes[0], 0, 4 * MIB) != expected_payload
+                    or checksum(self.disk.device, offset, 4 * MIB) != expected_payload):
                 raise ValueError('Payload read-back mismatch')
             if self.journal['phase'] == 'fat':
                 self.disk.recheck(self.plan['identity'])
