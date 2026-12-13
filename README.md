@@ -36,9 +36,10 @@ These features have been tested:
   back to a previous configuration.
 - Cross-compiling on an x86-64 Linux host for the RISC-V board.
 
-The new [blank-eMMC workflow](#initialize-blank-emmc) prepares a three-partition
-layout and U-Boot before installing NixOS. It is experimental: disposable-disk
-checks do not establish that its newly built U-Boot boots on physical hardware.
+The [blank-eMMC workflow](#initialize-blank-emmc) creates three partitions
+and installs U-Boot. We tested it on one board with ext4. Linux loaded the
+default cape and M.2 overlays. The new layout has passed Btrfs tests on a
+disposable disk only.
 
 These are not supported:
 - **Storage layout:** encryption, swap, and custom partition layouts. Ordinary
@@ -59,7 +60,7 @@ You need:
 - A BeagleV Fire with network access and the tested vendor firmware: HSS
   `0.99.36-BVF-0.3.0` and OpenSBI `1.2`. Existing-layout installs were tested
   with U-Boot `2025.07-linux4microchip+fpga-2025.10-g39c0ca7a59bc`; blank-eMMC
-  initialization supplies its own U-Boot build for physical validation.
+  initialization supplies `2025.07-linux4microchip+fpga-2025.10-nixos`.
 - A serial connection at 115200 baud and a way to reset the board.
 - Administrator access on the host, and on the board if it already runs Linux.
 - Disk space for builds, exported systems, and a full eMMC backup. A backup of
@@ -126,9 +127,9 @@ nix build "$bsp#boot-firmware" -o result-boot-firmware
 mkdir -p artifacts
 ```
 
-The package contains a Microchip U-Boot build, its HSS-formatted payload, setup
-scripts, source references, and licenses. Its manifest records that physical
-validation is still pending. Keep the result link until installation finishes.
+The package contains Microchip U-Boot, the boot image HSS loads, setup
+scripts, source references, and licenses. Keep the result link until
+installation finishes.
 
 Connect serial at 115200 baud with `nix-shell -p picocom` as shown below.
 **HSS, serial console:** interrupt startup, then run `mmc` and `usbdmsc`.
@@ -144,11 +145,14 @@ nix run "$bsp#installer" -- plan-initialize --device "$device" \
   --firmware result-boot-firmware --output artifacts/initialize.json
 ```
 
-Planning does not write the device. It checks every byte before accepting media
-as blank; an absent filesystem signature alone is insufficient. Read the
-printed plan. It creates a 4 MiB U-Boot payload partition, a 512 MiB FAT32 boot
-partition, and a root partition using the remaining space. The first partition
-uses the vendor HSS partition type, even though disk tools label it “BIOS boot.”
+Planning reads the entire device to see if it is blank. Several later steps
+also read the whole disk or root partition to check for changes. Each pass took
+about 11 minutes on our 16 GB board. Keep the USB cable connected while the
+byte counter on the serial console is advancing.
+
+Read the printed plan before applying it. It creates a 4 MiB U-Boot partition,
+a 512 MiB FAT32 boot partition, and a root partition using the remaining space.
+The first partition uses the type HSS expects. Disk tools label it “BIOS boot.”
 
 For an existing or damaged disk, the command refuses to proceed without
 `--replace`. To preserve its current contents, first run `backup-disk --device
@@ -170,15 +174,25 @@ sudo cat artifacts/initialize.json.receipt.json
 ```
 
 Keep the plan, journal, and receipt. If interrupted, repeat `initialize` with
-`--resume`; it rechecks the device before replaying an unfinished stage.
+`--resume`. It rechecks the device before replaying an unfinished stage.
 Initialization cannot resume after NixOS installation has claimed its receipt.
 
-**HSS:** leave USB storage mode, then run `mmc` and `boot`. **U-Boot:** inspect
-`version`, `bdinfo`, `printenv`, and `lmb dump all` if available. The setup script
-reports that NixOS is not installed yet. Confirm MMC partition mapping and
-record the [memory map](#memory-map), including overlay buffers. The default
-firmware searches MMC device 0; confirm `0:2` on your board instead of assuming it.
-Do not change the saved environment or gateware during this test.
+**HSS** — Press Ctrl-C to leave USB storage mode. Run `mmc`, then `boot`.
+
+**U-Boot** — Interrupt autoboot and run these commands one at a time.
+
+```text
+version
+bdinfo
+printenv scriptaddr boot_scripts no_of_overlays dtbo_image0 dtbo_image1
+part list mmc 0
+fatls mmc 0:2
+```
+
+Check that partition 2 is named `firmware` and contains `boot.scr` and
+`recovery.scr`. Record the [memory map](#memory-map) from `bdinfo`, including
+the reserved regions. Check the overlay count and record every overlay address.
+Do not change the saved environment or gateware.
 
 Continue with steps 2 and 3 below to create and build your configuration. Use the
 receipt's `identity.firmwareUUID` in `board-settings.nix`; the same value is in
@@ -187,7 +201,8 @@ that nonsecret Nix file. Record `identity.rootPartuuid` and
 `identity.firmwarePartuuid` for the installation command. No partition IDs need
 to be guessed before initialization.
 
-Return to HSS USB storage mode and recheck the device identity. In step 4, skip
+Run `reset` in U-Boot, interrupt HSS, then run `mmc` and `usbdmsc` again.
+Recheck the device identity on the host. In step 4, skip
 creating a backup of the newly initialized root and use this plan command
 instead. Run it from your configuration directory, with the absolute receipt
 path and the recorded identifiers:
@@ -847,6 +862,7 @@ directories.
 | `packages/kernel/` | Vendor kernel source, patches, defconfig, and NixOS kernel options. |
 | `packages/fit-image/` | The FIT builder and U-Boot boot script for full systems. |
 | `packages/bootloader/` | `beaglev-fire-boot`, the on-board generation manager. |
+| `packages/boot-firmware/` | U-Boot and the setup scripts for blank eMMC. |
 | `packages/installer/` | `beaglev-fire-installer`, the host installer. |
 | `packages/boot-test/` | A separate BusyBox diagnostic FIT. |
 | `templates/default/` | The configuration repository template. |
@@ -862,7 +878,7 @@ directories.
 | `nixosConfigurations.beaglev-fire[-btrfs][-cross]` | Reference systems, native or cross-built from x86-64. They have no login credentials. |
 | `packages.x86_64-linux.{kernel,kernel-modules,kernel-config,source}` | The board kernel (also `default`) and its parts. |
 | `packages.x86_64-linux.{fit-image,fit-image-btrfs}` | FIT bundles for the cross reference systems. |
-| `packages.x86_64-linux.{installer,recovery-kit,boot-test}` | Host installer, recovery kit, and diagnostic FIT. `apps.x86_64-linux.installer` runs the installer. |
+| `packages.x86_64-linux.{installer,boot-firmware,recovery-kit,boot-test}` | Host installer, U-Boot payload, recovery kit, and diagnostic FIT. `apps.x86_64-linux.installer` runs the installer. |
 | `packages.riscv64-linux.{kernel,kernel-config}` | The kernel built natively on the board. |
 | `legacyPackages.x86_64-linux.heavyChecks` | Kernel and full-system checks (see [Tests](#tests)). |
 | `legacyPackages.x86_64-linux.cacheRoot` | Everything pushed to the binary cache. |

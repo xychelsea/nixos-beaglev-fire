@@ -75,12 +75,19 @@ in pkgs.runCommand "beaglev-fire-boot-firmware" {
   root = pathlib.Path(sys.argv[1])
   files = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
            for p in sorted(root.rglob('*')) if p.is_file()}
+  # Only report a hardware test for the exact eMMC boot files that were
+  # exercised on the board. A changed build must earn its own validation.
+  tested_script = '7b9607d4e391061b4e5c78d9b0c159431ae2b3839f0259e2b56a5ffa4ca53c71'
+  tested = (files['payload.bin'] == '979c129fd6d8576fad8d6a9ddff8a58842a17fc64032b22d2df2390e3c8174ac'
+            and files['fat/boot.scr'] == files['fat/recovery.scr'] == tested_script)
   manifest = dict(version=1, board='beaglev-fire', files=files,
       ubootRevision='${ubootRevision}', hssToolRevision='${hssRevision}',
       ubootSource='${ubootSource}', hssToolSource='${hssSource}',
       boardRecipeSource='${beagle-src}',
       requiredHss='0.99.36-BVF-0.3.0', requiredOpenSbi='1.2',
-      hardwareValidated=False,
+      hardwareValidated=tested,
+      hardwareTest=dict(filesystem='ext4', gateware='BVF-0.3.0-7-gfd28a2c',
+                        boardCount=1) if tested else None,
       scope='eMMC user area only; existing HSS and compatible gateware required')
   (root/'firmware.json').write_text(json.dumps(manifest, indent=2)+'\n')
   PY

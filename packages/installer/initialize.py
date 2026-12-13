@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import shutil
 import stat
+import sys
 import time
 import uuid
 
@@ -155,6 +156,7 @@ def plan_initialize(disk, boot_firmware, destination, *, replace=False, backup=N
     firmware(fw)
     identity = disk.inspect()
     signatures = disk.signatures()
+    print('Checking the entire eMMC for existing data. This can take several minutes.', file=sys.stderr, flush=True)
     digest, erased = disk_digest(disk.device)
     blank = erased and not any(signatures.values()) and not disk.children
     if not blank and not replace:
@@ -264,6 +266,7 @@ class Initialization:
             if verify_only and phase != 'complete':
                 raise ValueError('Initialization incomplete; resume explicitly')
             if phase == 'prepared':
+                print('Rechecking the entire eMMC against the plan before partitioning.', flush=True)
                 if checksum(self.disk.device) != self.plan['beforeSha256']:
                     raise ValueError('Device contents changed since planning')
                 if self.plan['backup']:
@@ -365,6 +368,8 @@ def validate_receipt(storage, path, *, pristine=False, install_plan=None):
         claim = Path(str(path) + '.claim.json')
         if claim.exists() and (install_plan is None or read_json(claim) != dict(planSha256=checksum(install_plan))):
             raise ValueError('Initialization receipt is already claimed by an installation')
+        print('Checking the entire root partition against the initialization receipt. This can take several minutes.',
+              file=sys.stderr, flush=True)
         if probe(storage.nodes[storage.root_uuid], 'TYPE') or checksum(storage.nodes[storage.root_uuid]) != record['rootSha256']:
             raise ValueError('Initialized root contents changed')
         with mounted(storage.nodes[storage.fat_uuid], 'vfat', 'ro') as fat:
