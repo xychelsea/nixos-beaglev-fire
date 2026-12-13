@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 
 def run(*args, **kwargs):
@@ -127,27 +128,48 @@ class Storage:
         with self.device.open("rb") as handle:
             if not stat.S_ISBLK(os.fstat(handle.fileno()).st_mode):
                 raise ValueError("Expected a block device")
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # udev briefly locks newly discovered/repartitioned devices. Wait
+            # for that work, but never wait indefinitely on another installer.
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise ValueError("Device is busy; retry after the other operation finishes") from None
+                    time.sleep(0.05)
             self.locked_rdev = os.fstat(handle.fileno()).st_rdev
             try:
                 yield
             finally:
                 del self.locked_rdev
 
-    def inspect(self):
-        if not stat.S_ISBLK(self.device.stat().st_mode):
+    def kernel_device(self):
+        device = self.device.resolve(strict=True)
+        info = device.stat()
+        if not stat.S_ISBLK(info.st_mode):
             raise ValueError("Expected a block device")
-        if hasattr(self, 'locked_rdev') and self.device.stat().st_rdev != self.locked_rdev:
+        if hasattr(self, 'locked_rdev') and info.st_rdev != self.locked_rdev:
             raise ValueError("Device node changed while locked")
+        return device
+
+    def partition_table(self):
+        # sfdisk derives partition paths from its input path. udev can only
+        # publish by-id partition links after we release the whole-disk lock.
+        return json.loads(output("sfdisk", "--json", self.kernel_device()))["partitiontable"]
+
+    def inspect_device(self):
+        device = self.kernel_device()
         raw = json.loads(output("lsblk", "--bytes", "--json", "--tree", "--output",
-                                "NAME,PATH,TYPE,TRAN,SERIAL,SIZE,LOG-SEC,MOUNTPOINTS", self.device))
+                                "NAME,PATH,TYPE,TRAN,SERIAL,SIZE,LOG-SEC,MOUNTPOINTS", device))
         if len(raw["blockdevices"]) != 1:
             raise ValueError("Ambiguous device")
         disk = raw["blockdevices"][0]
         if self.test_image:
             if disk["type"] != "loop":
                 raise ValueError("Tests may only use loop devices")
-            serial = output("losetup", "--noheadings", "--output", "BACK-FILE", self.device).strip()
+            serial = output("losetup", "--noheadings", "--output", "BACK-FILE", device).strip()
         else:
             if disk["type"] != "disk" or disk["tran"] != "usb" or not disk.get("serial"):
                 raise ValueError("Expected identified HSS USB storage")
@@ -157,10 +179,14 @@ class Storage:
             raise ValueError("Device partitions must all be unmounted")
         if any(p.get("children") or p["type"] != "part" for p in children):
             raise ValueError("Device has active holders or unsupported mappings")
-        for path in [self.device.resolve(), *(Path(p["path"]) for p in children)]:
+        for path in [device, *(Path(p["path"]) for p in children)]:
             if any((Path('/sys/class/block') / path.name / 'holders').iterdir()):
                 raise ValueError("Device has active holders")
-        table = json.loads(output("sfdisk", "--json", self.device))["partitiontable"]
+        return disk, serial
+
+    def inspect(self):
+        disk, serial = self.inspect_device()
+        table = self.partition_table()
         if table["label"] != "gpt" or table["unit"] != "sectors":
             raise ValueError("Only existing GPT layouts are supported")
         sector = table["sectorsize"]
