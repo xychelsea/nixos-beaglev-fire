@@ -150,6 +150,35 @@ class InitializationTests(unittest.TestCase):
                 with disk.locked():
                     self.fail('busy disk lock succeeded')
 
+    def test_partition_lookup_resolves_alias_and_checks_lock(self):
+        import storage
+        alias = self.base / 'usb-board-0:0'
+        alias.symlink_to(self.image)
+        disk = i.Disk(alias, test_image=True)
+        with patch.object(storage.stat, 'S_ISBLK', return_value=True), \
+                patch.object(storage, 'output', return_value='{"partitiontable": {}}') as output:
+            disk.locked_rdev = self.image.stat().st_rdev
+            disk.partition_table()
+            output.assert_called_once_with('sfdisk', '--json', self.image.resolve())
+            disk.locked_rdev += 1
+            with self.assertRaisesRegex(ValueError, 'changed while locked'):
+                disk.partition_table()
+            self.assertEqual(output.call_count, 1)
+
+    def test_partitioning_resume_preserves_formatted_root_on_planned_gpt(self):
+        plan_path = self.base / 'plan'
+        plan = i.plan_initialize(self.disk, self.fw, plan_path)
+        operation = i.Initialization(plan_path, test_image=True)
+        operation.nodes = [self.base / name for name in ('payload', 'fat', 'root')]
+        i.save(operation.journal_path, dict(version=1, phase='partitioning', planSha256=i.checksum(plan_path)))
+        with patch.object(operation.disk, 'locked', return_value=nullcontext()), \
+                patch.object(operation.disk, 'recheck'), patch.object(operation, 'check_table') as check, \
+                patch.object(i, 'probe', side_effect=[plan['diskUUID'].upper(), 'ext4']), \
+                patch.object(operation, 'partition', side_effect=AssertionError('repartitioned existing GPT')):
+            with self.assertRaisesRegex(ValueError, 'Root has been formatted'):
+                operation.execute('fixture', resume=True)
+            check.assert_called_once()
+
     def test_unknown_journal_version_is_rejected_before_writes(self):
         plan_path = self.base / 'plan'
         i.plan_initialize(self.disk, self.fw, plan_path)

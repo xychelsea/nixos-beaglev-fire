@@ -217,15 +217,13 @@ class Initialization:
         script = f"label: gpt\nlabel-id: {p['diskUUID']}\nunit: sectors\n"
         for part in p['partitions']:
             script += ', '.join(f'{k}="{v}"' for k, v in part.items()) + '\n'
-        run('sfdisk', '--wipe', 'always', '--wipe-partitions', 'always', self.disk.device, input=script.encode())
-        table = json.loads(output('sfdisk', '--json', self.disk.device))['partitiontable']
-        self.nodes = [Path(part['node']) for part in table['partitions']]
-        wait_nodes(self.nodes)
+        run('sfdisk', '--wipe', 'always', '--wipe-partitions', 'always', self.disk.kernel_device(), input=script.encode())
+        self.check_table()
         # Remove detectable old root signatures even on an explicitly replaced disk.
         run('wipefs', '--all', '--force', self.nodes[2])
 
     def check_table(self):
-        table = json.loads(output('sfdisk', '--json', self.disk.device))['partitiontable']
+        table = self.disk.partition_table()
         if table['label'] != 'gpt' or table['id'].lower() != self.plan['diskUUID'] or table['sectorsize'] != 512:
             raise ValueError('Initialized GPT differs from the plan')
         actual = [{k: v for k, v in item.items() if k != 'node'} for item in table['partitions']]
@@ -236,7 +234,13 @@ class Initialization:
             raise ValueError('Initialized partitions differ from the plan')
         self.nodes = [Path(part['node']) for part in table['partitions']]
         wait_nodes(self.nodes)
-        run('sfdisk', '--verify', self.disk.device)
+        device = self.disk.kernel_device()
+        for node, part in zip(self.nodes, actual):
+            sysfs = (Path('/sys/class/block') / node.name).resolve(strict=True)
+            if (sysfs.parent.name != device.name or int((sysfs / 'start').read_text()) != part['start']
+                    or int((sysfs / 'size').read_text()) != part['size']):
+                raise ValueError('Kernel partition mapping differs from the plan')
+        run('sfdisk', '--verify', device)
 
     def execute(self, confirm, *, resume=False, verify_only=False):
         with file_lock(self.path), self.disk.locked():
@@ -269,9 +273,15 @@ class Initialization:
                     raise ValueError('Missing replacement acknowledgment')
                 self.checkpoint('partitioning')
             if self.journal['phase'] == 'partitioning':
-                self.partition()
+                # An interruption can leave a complete GPT before the checkpoint.
+                # Never wipe the partitions again if our disk ID is already present.
+                if resume and probe(self.disk.device, 'PTUUID').lower() == self.plan['diskUUID']:
+                    self.check_table()
+                else:
+                    self.partition()
                 self.checkpoint('payload')
-            self.check_table()
+            else:
+                self.check_table()
             if self.journal['phase'] in ('payload', 'fat') and probe(self.nodes[2], 'TYPE'):
                 raise ValueError('Root has been formatted; refusing to replay initialization')
             # A receipt can survive a crash immediately before the final checkpoint.
@@ -308,14 +318,16 @@ class Initialization:
             if self.storage.record['firmwareUUID'] != self.plan['firmwareUUID'] or probe(self.nodes[2], 'TYPE'):
                 raise ValueError('FAT identity or unformatted root changed')
             if self.journal['phase'] != 'complete':
+                print('Recording the unformatted root checksum. This reads the entire partition.', flush=True)
                 receipt = dict(version=1, kind='initialized-device', planSha256=checksum(self.path),
                                identity=self.storage.record, protected=self.storage.protected(),
                                fatFiles=tree_hashes(self.firmware / 'fat'), rootSha256=checksum(self.nodes[2]))
                 save(self.receipt_path, receipt)
                 self.checkpoint('complete')
+            elif phase == 'complete':
+                validate_receipt(self.storage, self.receipt_path, pristine=True)
             if not verify_only:
                 self.write_settings()
-            validate_receipt(self.storage, self.receipt_path, pristine=True)
             print('Boot foundation verified. Inspect U-Boot over serial, then build and install NixOS.')
             print('Initialization receipt:', self.receipt_path)
 

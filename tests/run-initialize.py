@@ -32,7 +32,10 @@ def check(firmware, base, spec=None):
         stream.truncate(3 * 1024**3)
     loop = output('losetup', '--find', '--show', '--partscan', image).strip()
     try:
-        disk = init.Disk(loop, test_image=True)
+        # Model /dev/disk/by-id with no partition aliases while the disk is locked.
+        alias = base / 'usb-board-0:0'
+        alias.symlink_to(loop)
+        disk = init.Disk(alias, test_image=True)
         serial = disk.inspect()['serial']
         plan = base / 'initialize.json'
         with disk.locked(), redirect_stdout(io.StringIO()):
@@ -57,14 +60,19 @@ def check(firmware, base, spec=None):
                     assert 'injected interruption' in str(error)
                 else:
                     raise AssertionError('Missing interruption')
+        # Replay the interrupted GPT discovery path with the table already written.
+        initializer.journal = read_json(initializer.journal_path)
+        initializer.checkpoint('partitioning')
         # Interrupt after formatting FAT but before its contents are complete.
-        with patch.object(init.shutil, 'copyfile', side_effect=RuntimeError('partial FAT')):
+        with patch.object(initializer, 'partition', side_effect=AssertionError('rewrote existing GPT')), \
+                patch.object(init.shutil, 'copyfile', side_effect=RuntimeError('partial FAT')):
             try:
                 initializer.execute(serial, resume=True)
             except RuntimeError as error:
                 assert str(error) == 'partial FAT'
             else:
                 raise AssertionError('Missing FAT interruption')
+        assert all(node.parent == Path('/dev') for node in initializer.nodes)
         initializer.execute(serial, resume=True)
         before = checksum(image)
         initializer.execute(serial, verify_only=True)
