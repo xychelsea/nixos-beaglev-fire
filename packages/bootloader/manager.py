@@ -141,6 +141,8 @@ class Manager:
         if extension is None:
             raise ValueError("Missing BeagleV Fire Bootspec extension")
         data = {**data, **extension}
+        if type(data.get("gpioCompatibility", False)) is not bool:
+            raise ValueError("Invalid GPIO compatibility setting in Bootspec")
         bootargs(system, data["kernelParams"])
         for key in ("kernel", "initrd", "devicetree"):
             self.store_file(data[key])
@@ -434,7 +436,7 @@ exit 1
         stat = os.statvfs(self.fat)
         return stat.f_bavail * stat.f_frsize
 
-    def ensure_space(self, state, candidate):
+    def ensure_space(self, state, candidate, *, allow_retirement=True):
         stat = os.statvfs(self.fat)
         unit = stat.f_frsize
         size = sum(((p.stat().st_size + unit - 1) // unit) * unit
@@ -442,6 +444,8 @@ exit 1
         required = size + RESERVE + 4 * SCRIPT_LIMIT
         while (self.available() < required
                or len(state["entries"]) + 1 > self.config["configurationLimit"]):
+            if not allow_retirement:
+                raise ValueError("Staging would evict a generation or exceed available boot space")
             protected = self.protected(state)
             victims = sorted((k for k in state["entries"] if k not in protected),
                              key=lambda k: state["entries"][k]["created"])
@@ -450,7 +454,7 @@ exit 1
             state = self.retire(state, victims[0])
         return state
 
-    def stage(self, state, system, candidate, fit, confirmed=True):
+    def stage(self, state, system, candidate, fit, confirmed=True, *, select=True):
         key = self.system_id(system)
         directory = f"nixos/generations/{key}"
         final = self.path(directory)
@@ -474,14 +478,15 @@ exit 1
         self.verify(entry)
         desired = copy.deepcopy(state)
         desired["entries"][key] = entry
-        desired["default"] = key
+        if select:
+            desired["default"] = key
         if desired["good"] is None and confirmed:
             desired["good"] = key
         self.commit(desired)
         (self.home / "pending.json").unlink()
         return desired
 
-    def install(self, system):
+    def install(self, system, *, select=True):
         with self.lock():
             state = self.resume()
             if not state["good"]:
@@ -492,19 +497,33 @@ exit 1
             key = self.system_id(system)
             if key in state["entries"]:
                 self.verify(state["entries"][key])
+                if not select:
+                    return
                 state["default"] = key
                 self.commit(state)
                 return
             fit = f"nixos/generations/{key}/beaglev_fire-nixos.itb"
+            # Recovery may remove both paths once pending.json exists.
+            for name in (key, f".staging-{key}"):
+                if self.path(f"nixos/generations/{name}").exists():
+                    raise ValueError("Unregistered generation directory already exists")
             json_write(self.home / "pending.json", {"system": system})
             self.root(key, system)
             with tempfile.TemporaryDirectory(dir=self.home, prefix="candidate-") as temporary:
                 candidate = Path(temporary) / "bundle"
                 manifest = build(candidate, system, data["kernel"], data["initrd"], data["devicetree"],
-                                 data["kernelRelease"], data["kernelParams"], fit)
+                                 data["kernelRelease"], data["kernelParams"], fit,
+                                 data.get("gpioCompatibility", False))
                 self.memory(manifest)
-                state = self.ensure_space(state, candidate)
-                self.stage(state, system, candidate, fit)
+                if select:
+                    state = self.ensure_space(state, candidate)
+                else:
+                    try:
+                        self.ensure_space(state, candidate, allow_retirement=False)
+                    except ValueError:
+                        self.resume()
+                        raise
+                self.stage(state, system, candidate, fit, select=select)
 
     def set_default(self, key):
         with self.lock():
@@ -559,6 +578,7 @@ def main():
     parser.add_argument("--config", required=True)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("install").add_argument("system")
+    commands.add_parser("stage", help="retain a trial without selecting or evicting generations").add_argument("system")
     commands.add_parser("set-default").add_argument("generation")
     for name in ("mark-good", "status"):
         commands.add_parser(name)
@@ -567,8 +587,8 @@ def main():
         parser.error("Run with sudo; credentials and firmware remain root-owned")
     try:
         manager = Manager(read_json(args.config))
-        if args.action == "install":
-            manager.install(str(Path(args.system).resolve(strict=True)))
+        if args.action in ("install", "stage"):
+            manager.install(str(Path(args.system).resolve(strict=True)), select=args.action == "install")
         elif args.action == "set-default":
             manager.set_default(args.generation)
         elif args.action == "mark-good":

@@ -7,6 +7,7 @@ in pkgs.runCommand "beaglev-fire-boot" {
   mkdir -p $out/lib/beaglev-fire/fit $out/bin
   cp ${./manager.py} $out/lib/beaglev-fire/manager.py
   cp ${../fit-image/build.py} $out/lib/beaglev-fire/fit/build.py
+  cp ${../fit-image/gpio_compat.py} $out/lib/beaglev-fire/fit/gpio_compat.py
   cp ${../fit-image/manifest.py} $out/lib/beaglev-fire/fit/manifest.py
   cp ${../fit-image/boot.cmd.in} $out/lib/beaglev-fire/fit/boot.cmd.in
   cp ${../fit-image/fit-image.its} $out/lib/beaglev-fire/fit/fit-image.its

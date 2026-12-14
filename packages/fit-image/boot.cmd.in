@@ -30,7 +30,7 @@ if test -n "${nixos_fit_addr}" && test -n "${nixos_bootpart}" && test -n "${nixo
             if run nixos_overlay_cmd; then true; else exit 1; fi
             if setexpr nixos_overlay_index ${nixos_overlay_index} + 1; then true; else exit 1; fi
           done
-          bootm go
+@GPIO_COMPATIBILITY@          bootm go
         fi
       fi
     fi

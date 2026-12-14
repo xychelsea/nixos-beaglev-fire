@@ -36,6 +36,10 @@ def gpio_properties(dt):
                 "lines": [printable(name.decode(errors="replace"))
                           for name in names.removesuffix(b"\0").split(b"\0")] if names else [],
             }
+            if "gpio-reserved-ranges" in props:
+                controllers[path]["reservedRanges"] = [
+                    [int(start, 16), int(count, 16)]
+                    for start, count in decode_cells(props["gpio-reserved-ranges"], (1, 1))]
         if "gpio-hog" in props:
             states = ("input", "output-high", "output-low", "output_high", "output_low")
             gpios = decode_cells(props.get("gpios", b""), (1, 1))
@@ -170,6 +174,8 @@ def display(report):
     for path, chip in report.get("gpio", {}).items():
         print(f"{path}  {chip['count']} GPIO lines")
         print("  " + ", ".join(f"{i}={name or '-'}" for i, name in enumerate(chip["lines"])))
+        if "reservedRanges" in chip:
+            print("  reserved (start, count)", chip["reservedRanges"])
     for path, hog in report.get("gpioHogs", {}).items():
         state = ", ".join(hog["states"]) or "no state"
         print(f"{path}  line {hog['line']}  {hog['name']}  {state}  flags {hog['flags']}")
@@ -199,7 +205,10 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--ssh", metavar="HOST", help="collect over SSH using an existing host or alias")
     source.add_argument("--from-json", metavar="FILE", type=Path, help="read a saved inventory offline")
-    parser.add_argument("--check-default", action="store_true", help="compare with the default vendor design")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--check-default", action="store_true", help="compare with the default vendor design")
+    checks.add_argument("--check-gpio-compatibility", action="store_true",
+                        help="expect two bound cape controllers and one voltage-enable definition")
     parser.add_argument("-F", "--ssh-config", metavar="FILE", help="SSH configuration file")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     args = parser.parse_args()
@@ -218,8 +227,8 @@ def main():
             report.pop("comparison", None)
         else:
             report = inventory(subprocess.check_output(command, input=COLLECTOR.read_bytes()))
-        if args.check_default:
-            report["comparison"] = compare(report)
+        if args.check_default or args.check_gpio_compatibility:
+            report["comparison"] = compare(report, gpio_compatibility=args.check_gpio_compatibility)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(2, f"fpga-inspect: {exc}\n")
     if args.json:
@@ -227,12 +236,12 @@ def main():
         print()
     else:
         display(report)
-        if args.check_default:
+        if "comparison" in report:
             for category, findings in report["comparison"].items():
                 print(f"{category.capitalize()} ({len(findings)})")
                 for finding in findings:
                     print("  " + finding)
-    if args.check_default and report["comparison"]["differences"]:
+    if "comparison" in report and report["comparison"]["differences"]:
         sys.exit(1)
 
 

@@ -4,7 +4,11 @@ from pathlib import Path
 import subprocess
 import sys
 
-base, overlays, baseline, linux = map(Path, sys.argv[1:])
+base, overlays, baseline, linux, script, bootspec, harness, fit_tools = map(Path, sys.argv[1:])
+sys.path.insert(0, str(fit_tools))
+from manifest import properties as read_properties
+
+assert json.loads(bootspec.read_text())["org.nixos.beaglev-fire.boot.v1"]["gpioCompatibility"] is True
 ref = json.loads(baseline.read_text())
 cape = ref["cape"]
 bus = cape["bus"]
@@ -65,9 +69,59 @@ assert "output-high" in properties(base, "/soc/gpio@20122000/vio-enable-hog")
 assert "vio_enable" not in subprocess.check_output(
     ["fdtget", "-l", base, "/soc/gpio@20122000"], text=True).split()
 
+def run_script(tree, failure=""):
+    result = subprocess.run(["bash", harness, script, failure, tree], capture_output=True, text=True)
+    if failure:
+        assert result.returncode == 1 and "BOOTM go" not in result.stdout, result.stdout
+        if failure == "metadata":
+            assert "GPIO check failed" in result.stdout
+        return
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.rindex("RUN nixos_overlay_cmd") < result.stdout.index("FDT rm ")
+    assert result.stdout.index("Applied BeagleV Fire GPIO") < result.stdout.index("BOOTM go")
+
+
+def contents(tree):
+    return {key: value for key, (_, value) in read_properties(tree.read_bytes()).items()}
+
+
+def check_trial(tree):
+    p9 = bus + "/gpio@41200000"
+    for mutation in [
+        ["-t", "s", "/chosen/overlays", "DEFAULT-CAPE-GATEWARE", "different"],
+        ["-d", p9, "clocks"],
+        ["-t", "i", p9, "reg", "0", "1", "0", "4096"],
+        ["-t", "s", p9, "gpio-line-names", "changed"],
+        ["-t", "i", "/soc/gpio@20122000/vio-enable-hog", "gpios", "30", "0"],
+    ]:
+        bad = Path("mismatch.dtb")
+        bad.write_bytes(tree.read_bytes())
+        options = 1 if mutation[0] == "-d" else 2
+        subprocess.run(["fdtput", *mutation[:options], bad, *mutation[options:]], check=True)
+        before = bad.read_bytes()
+        run_script(bad, "metadata")
+        assert before == bad.read_bytes()
+    bad.write_bytes(tree.read_bytes())
+    run_script(bad, "write")
+
+    expected = {k: v for k, v in contents(tree).items() if k[0] != "/soc/gpio@20122000/vio_enable"}
+    for name in cape["gpio"]:
+        expected[bus + "/" + name, "compatible"] = b"microchip,coregpio-rtl-v3\0"
+    run_script(tree)
+    reserved = cells(tree, p9, "gpio-reserved-ranges")
+    assert len(reserved) % 2 == 0
+    gaps = [i for start, count in zip(reserved[::2], reserved[1::2]) for i in range(start, start + count)]
+    assert gaps == [i for i, label in enumerate(cape["gpio"]["gpio@41200000"]) if not label]
+    actual = contents(tree)
+    del actual[p9, "gpio-reserved-ranges"]
+    assert actual == expected, "unexpected device-tree changes"
+
+
 images = [overlays / "cape-gpios.dtbo", overlays / "pcie.dtbo"]
 for order in (images, images[::-1]):
     merged = Path("combined.dtb")
     subprocess.run(["fdtoverlay", "-i", base, "-o", merged, *order], check=True)
     check_overlays(merged)
+    check_trial(merged)
+    print("PASS guarded GPIO correction and mismatch rejection")
     print("PASS", *(p.name for p in order), "reproduced the cape binding and VIO_ENABLE issues")

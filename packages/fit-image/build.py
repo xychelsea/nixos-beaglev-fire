@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from manifest import make_manifest
+from gpio_compat import gpio_script
 
 HERE = Path(__file__).resolve().parent
 
@@ -37,9 +38,12 @@ def bootargs(system, params):
     return args
 
 
-def script_bytes(args, fit_path, fit_size):
+def script_bytes(args, fit_path, fit_size, gpio_compatibility=False):
     relative_path(fit_path)
+    if type(gpio_compatibility) is not bool:
+        raise ValueError("Invalid GPIO compatibility setting")
     return (HERE / "boot.cmd.in").read_text().replace(
+        "@GPIO_COMPATIBILITY@", gpio_script() if gpio_compatibility else "").replace(
         "@BOOTARGS@", args).replace("@FIT_PATH@", fit_path).replace("@FIT_SIZE@", hex(fit_size)).encode()
 
 
@@ -52,10 +56,12 @@ def compile_script(data, destination):
             "-n", "BeagleV Fire NixOS", "-d", source, destination,
             env={**os.environ, "SOURCE_DATE_EPOCH": "315532800"},
             stdout=subprocess.DEVNULL)
+    if destination.stat().st_size > 65536:
+        raise ValueError("U-Boot script exceeds the 64 KiB buffer")
 
 
 def build(output, system, kernel, initrd, dtb, release, params,
-          fit_path="beaglev_fire-nixos.itb"):
+          fit_path="beaglev_fire-nixos.itb", gpio_compatibility=False):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -73,7 +79,7 @@ def build(output, system, kernel, initrd, dtb, release, params,
             env={**os.environ, "SOURCE_DATE_EPOCH": "315532800"})
         with (output / "fit-info.txt").open("w") as info:
             run("dumpimage", "-l", fit, stdout=info)
-    script = script_bytes(args, fit_path, fit.stat().st_size)
+    script = script_bytes(args, fit_path, fit.stat().st_size, gpio_compatibility)
     (output / "nixos_boot.cmd").write_bytes(script)
     compile_script(script, output / "nixos_boot.scr")
     return make_manifest(output, str(system), release, kernel, args)
@@ -81,11 +87,13 @@ def build(output, system, kernel, initrd, dtb, release, params,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gpio-compatibility", action="store_true")
     for name in ("output", "system", "kernel", "dtb", "release", "kernel-params-json"):
         parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
     build(args.output, args.system, args.kernel, Path(args.system) / "initrd",
-          args.dtb, args.release, json.loads(Path(args.kernel_params_json).read_text()))
+          args.dtb, args.release, json.loads(Path(args.kernel_params_json).read_text()),
+          gpio_compatibility=args.gpio_compatibility)
 
 
 if __name__ == "__main__":
