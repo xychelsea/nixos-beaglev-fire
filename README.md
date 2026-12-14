@@ -929,6 +929,70 @@ drivers and kernel options when available. A device tree entry describes
 what Linux expects. It cannot prove that the hardware responds. These tools
 leave the FPGA and its registers untouched.
 
+#### Compare your board with the default design
+
+Save an inventory on the host. You can compare it again with the board
+disconnected. Keep local reports out of Git.
+
+```sh
+mkdir -p artifacts
+nix run .#fpga-inspect -- --ssh HOST --json > artifacts/inventory.json
+nix run .#fpga-inspect -- --from-json artifacts/inventory.json --check-default
+```
+
+For a live comparison, run `nix run .#fpga-inspect -- --ssh HOST --check-default`.
+Add `--json` for a machine-readable report with a `comparison` section.
+
+| Result | Meaning |
+| --- | --- |
+| Matches | Linux reports the expected configuration. |
+| Limitations | A known issue on the reference board is also present here. |
+| Unavailable | Evidence is missing. Older captures omit GPIO and clock details. |
+| Differences | A device, driver or setting differs. Check your design and kernel version. |
+
+The comparison exits with 0 when there are no unexpected differences, 1
+when differences exist, or 2 if collection or input validation fails.
+An empty UIO or FPGA manager class means Linux has no registered device
+of that type. Enabling a kernel option alone does not create one.
+
+The [reference design](https://openbeagle.org/beaglev-fire/gateware/-/commit/fd28a2ca1789cdc11377030221c4ef873166c523)
+uses the default cape and M.2 overlays, both labelled `BVF-0.3.0-7-gfd28a2c`.
+We matched those labels to HSS design `CI_DEFAULT_FD28A2CA1789CDC1137`
+version `02.00.2` using the [vendor's identification guide](https://docs.beagleboard.org/boards/beaglev/fire/demos-and-tutorials/gateware/how-to-find-out-whats-on-the-board.html).
+The inspector reads the Linux view. It cannot verify the programmed bitstream.
+
+On this design the cape overlay changes the driver identifier for P8 and P9,
+leaving two GPIO controllers unbound. The base tree and cape overlay both
+request the voltage-enable line. Linux ignores the overlay's misspelled
+`output_high` setting. [Issue #8](https://github.com/xychelsea/nixos-beaglev-fire/issues/8)
+tracks the diagnosis and physical pin tests. The three PWM controllers
+each report 16 channels. Pin behavior remains untested.
+
+To reproduce the findings on the host, run
+`nix build -L .#legacyPackages.x86_64-linux.heavyChecks.fpga-device-tree`.
+It applies the vendor overlays in both orders to a copy of the NixOS device
+tree. The overlay build may warn about properties inherited from that tree.
+These analysis files are separate from the boot image.
+
+#### Plan for gateware recovery
+
+NixOS rollback restores an operating system generation. It cannot restore
+FPGA programming. Before changing gateware, record the board and design
+versions, HSS version, build tools and configuration. Obtain matching
+known-good programming files and device-tree overlays, verify their checksums
+and keep copies on a separate host. The pinned source alone cannot recover a board.
+
+| Board state | Vendor recovery options |
+| --- | --- |
+| Linux boots | The vendor Linux programming workflow needs the matching bitstream, overlay data and programming tools. This BSP does not install them. |
+| Linux cannot boot | Use a compatible second board running DirectC over JTAG with a matching `.dat` file, or FlashPro6 and FlashPro Express with a matching `.job` file. |
+
+Both external routes are untested here. Verify the matching overlay data
+and a working recovery method before any future hardware trial. After
+recovery, check the HSS design over serial, boot Linux and compare a fresh
+inventory. See the [vendor programming guide](https://docs.beagleboard.org/boards/beaglev/fire/demos-and-tutorials/gateware/gateware-full-flow.html)
+and [issue #12](https://github.com/xychelsea/nixos-beaglev-fire/issues/12).
+
 ### Flake outputs
 
 | Output | Contents |
@@ -946,6 +1010,9 @@ leave the FPGA and its registers untouched.
 | `devShells.x86_64-linux.default` | Development tools. |
 | `packages.{x86_64-linux,riscv64-linux}.fpga-inspect` | Read-only Linux device inventory. |
 | `packages.x86_64-linux.fpga-register-demo` | Run the register simulation. |
+| `packages.x86_64-linux.fpga-gateware-source` | Pinned vendor design sources for inspection. |
+| `packages.x86_64-linux.fpga-vendor-overlays` | Original overlay sources and compiled device-tree overlays. |
+| `packages.x86_64-linux.fpga-hardware-baseline` | Reference hardware and design information in JSON. |
 | `devShells.x86_64-linux.fpga` | FPGA simulation and design tools. |
 
 Configurations that import the board module expose `system.build.fitImage`.
@@ -956,7 +1023,7 @@ Lifecycle-enabled configurations also expose
 
 The pull-request checks don't compile the kernel. They cover:
 - `nix flake check`: evaluation, the Python unit tests, and FIT construction
-- FPGA inventory fixtures, APB simulation, Verilator lint and generic Yosys synthesis
+- FPGA inventory and baseline checks, APB simulation, Verilator lint and generic Yosys synthesis
 - shellcheck and actionlint
 - the template, evaluated as a separate flake
 

@@ -90,6 +90,17 @@ fast = (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
 
 # Checks that build the kernel or full cross systems; run by full-build.yml.
 heavy = {
+  fpga-device-tree = let
+    boardPkgs = bsp.packages.x86_64-linux;
+    tree = cross.config.hardware.deviceTree;
+  in pkgs.runCommand "beaglev-fire-fpga-device-tree" {
+    nativeBuildInputs = [ pkgs.python3 pkgs.dtc ];
+  } ''
+    set -o pipefail
+    python3 ${../fpga/tests/check_device_tree.py} \
+      ${tree.package}/${tree.name} ${boardPkgs.fpga-vendor-overlays} \
+      ${boardPkgs.fpga-hardware-baseline} ${boardPkgs.source} | tee "$out"
+  '';
   kernel-features = pkgs.runCommand "beaglev-fire-kernel-features" {
     nativeBuildInputs = [ pkgs.python3 ];
   } ''
