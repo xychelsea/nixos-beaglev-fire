@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from baseline import compare, validate_report
+
 COLLECTOR = Path(__file__).with_name("collect.sh")
 CLASSES = ("gpio", "pwm", "uio", "fpga_manager", "fpga_region")
 
@@ -15,6 +17,35 @@ def printable(text):
 
 def strings(data):
     return [printable(s.decode(errors="replace")) for s in data.rstrip(b"\0").split(b"\0") if s]
+
+
+def scalar(data):
+    if len(data) != 4:
+        raise ValueError("expected one device-tree cell")
+    return int.from_bytes(data, "big")
+
+
+def gpio_properties(dt):
+    controllers, hogs = {}, {}
+    for path, props in dt.items():
+        if "ngpios" in props or "gpio-line-names" in props:
+            # Empty names are unused pin positions, including at the end.
+            names = props.get("gpio-line-names", b"")
+            controllers[path] = {
+                "count": scalar(props["ngpios"]) if "ngpios" in props else None,
+                "lines": [printable(name.decode(errors="replace"))
+                          for name in names.removesuffix(b"\0").split(b"\0")] if names else [],
+            }
+        if "gpio-hog" in props:
+            states = ("input", "output-high", "output-low", "output_high", "output_low")
+            gpios = decode_cells(props.get("gpios", b""), (1, 1))
+            for i, (line, flags) in enumerate(gpios):
+                hogs[path if i == 0 else f"{path}[{i}]"] = {
+                    "line": int(line, 16), "flags": int(flags, 16),
+                    "name": ", ".join(strings(props.get("line-name", b""))),
+                    "states": [state for state in states if state in props],
+                }
+    return controllers, hogs
 
 
 def decode_cells(data, widths):
@@ -53,15 +84,17 @@ def inventory(raw):
         value = dt.get(node, {}).get("#" + key + "-cells")
         if value is None:
             return default
-        if len(value) != 4:
-            raise ValueError("invalid device-tree cell count")
-        return int.from_bytes(value, "big")
+        return scalar(value)
 
     overlays = {k: ", ".join(strings(v)) for k, v in dt.get("/chosen/overlays", {}).items()
                 if k != "name"}
+    gpio, hogs = gpio_properties(dt)
+    clocks = {props["phandle"]: dict(path=node, frequencyHz=scalar(props["clock-frequency"]))
+              for node, props in dt.items()
+              if node.startswith("/fabric-clk") and "phandle" in props and "clock-frequency" in props}
     buses = {}
     for path, props in sorted(dt.items()):
-        if not path.startswith("/fabric") or path.count("/") != 1:
+        if not path.startswith("/fabric") or "bus@" not in path or path.count("/") != 1:
             continue
         address, size = cells(path, "address", 2), cells(path, "size", 1)
         ranges = None
@@ -70,13 +103,14 @@ def inventory(raw):
             ranges = [dict(child=a, parent=b, size=n) for a, b, n in rows]
         devices = {}
         for node, device in sorted(dt.items()):
-            if not node.startswith(path + "/"):
+            if not node.startswith(path + "/") or node.count("/") != 2:
                 continue
             registers = decode_cells(device.get("reg", b""), (address, size))
             devices[node.split("/")[-1]] = {
                 "status": ", ".join(strings(device.get("status", b"okay"))),
                 "compatible": strings(device.get("compatible", b"")),
                 "driver": printable(values.get("driver" + node, "")) or None,
+                "clock": clocks.get(device.get("clocks")),
                 "registers": [dict(address=a, size=n) for a, n in registers],
             }
         buses[path] = {"ranges": ranges, "devices": devices}
@@ -99,6 +133,10 @@ def inventory(raw):
         "model": ", ".join(strings(dt.get("", {}).get("model", b""))),
         "kernel": printable(values["kernel"]), "overlays": overlays, "fabric": buses,
         "pci": pci, "classes": classes, "kernelConfig": config or None,
+        "gpio": gpio, "gpioHogs": hogs,
+        "platform": {key[8:]: dict(device=printable(value), driver=printable(values["driver" + key[8:]]) or None)
+                     for key, value in values.items() if key.startswith("platform/")},
+        "pwmChannels": {key[3:]: int(value) for key, value in values.items() if key.startswith("pwm/")},
     }
 
 
@@ -122,8 +160,21 @@ def display(report):
         for name, device in bus["devices"].items():
             driver = device["driver"] or "no bound driver"
             print(f"  {name}  {device['status']}  {driver}")
+            if device.get("clock"):
+                print("    clock {path} at {frequencyHz} Hz".format(**device["clock"]))
+            channels = report.get("pwmChannels", {}).get(path + "/" + name)
+            if channels is not None:
+                print(f"    {channels} PWM channels")
             for item in device["registers"]:
                 print("    bus address {address}  size {size}".format(**item))
+    for path, chip in report.get("gpio", {}).items():
+        print(f"{path}  {chip['count']} GPIO lines")
+        print("  " + ", ".join(f"{i}={name or '-'}" for i, name in enumerate(chip["lines"])))
+    for path, hog in report.get("gpioHogs", {}).items():
+        state = ", ".join(hog["states"]) or "no state"
+        print(f"{path}  line {hog['line']}  {hog['name']}  {state}  flags {hog['flags']}")
+    for path, binding in report.get("platform", {}).items():
+        print(f"{path}  {binding['device']}  {binding['driver'] or 'no bound driver'}")
     print("PCI devices")
     for name, pci in report["pci"].items():
         print(f"  {name}  {pci['vendor']}:{pci['device']}  {pci['driver'] or 'no bound driver'}")
@@ -145,7 +196,10 @@ def display(report):
 
 def main():
     parser = argparse.ArgumentParser(prog="fpga-inspect", description=__doc__)
-    parser.add_argument("--ssh", metavar="HOST", help="collect over SSH using an existing host or alias")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--ssh", metavar="HOST", help="collect over SSH using an existing host or alias")
+    source.add_argument("--from-json", metavar="FILE", type=Path, help="read a saved inventory offline")
+    parser.add_argument("--check-default", action="store_true", help="compare with the default vendor design")
     parser.add_argument("-F", "--ssh-config", metavar="FILE", help="SSH configuration file")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     args = parser.parse_args()
@@ -158,14 +212,28 @@ def main():
             ssh.extend(["-F", args.ssh_config])
         command = ssh + ["--", args.ssh] + command
     try:
-        report = inventory(subprocess.check_output(command, input=COLLECTOR.read_bytes()))
+        if args.from_json:
+            report = json.loads(args.from_json.read_text())
+            validate_report(report)
+            report.pop("comparison", None)
+        else:
+            report = inventory(subprocess.check_output(command, input=COLLECTOR.read_bytes()))
+        if args.check_default:
+            report["comparison"] = compare(report)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        parser.exit(1, f"fpga-inspect: {exc}\n")
+        parser.exit(2, f"fpga-inspect: {exc}\n")
     if args.json:
         json.dump(report, sys.stdout, indent=2, sort_keys=True)
         print()
     else:
         display(report)
+        if args.check_default:
+            for category, findings in report["comparison"].items():
+                print(f"{category.capitalize()} ({len(findings)})")
+                for finding in findings:
+                    print("  " + finding)
+    if args.check_default and report["comparison"]["differences"]:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

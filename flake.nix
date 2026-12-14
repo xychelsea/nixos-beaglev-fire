@@ -99,6 +99,9 @@
         inherit kernel installer;
         fpga-inspect = fpga.inspect;
         fpga-register-demo = fpga.demo;
+        fpga-gateware-source = fpga.vendor.source;
+        fpga-vendor-overlays = fpga.vendor.overlays;
+        fpga-hardware-baseline = fpga.vendor.baseline;
         boot-firmware = import ./packages/boot-firmware { inherit pkgs crossPkgs beagle-src; };
         recovery-kit = pkgs.runCommand "beaglev-fire-recovery-kit" {} ''
           mkdir -p $out/bin $out/diagnostics

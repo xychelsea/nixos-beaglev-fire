@@ -1,6 +1,7 @@
 { pkgs }:
 let
   rtl = ./examples/apb-registers;
+  vendor = import ./vendor.nix { inherit pkgs; };
   demo = pkgs.writeShellApplication {
     name = "fpga-register-demo";
     runtimeInputs = [ pkgs.iverilog pkgs.coreutils ];
@@ -30,11 +31,20 @@ let
     '';
   };
 in {
-  inherit demo inspect;
+  inherit demo inspect vendor;
   shell = pkgs.mkShell {
     packages = with pkgs; [ iverilog verilator yosys gtkwave python3 demo inspect ];
   };
   checks = {
+    fpga-baseline = pkgs.runCommand "fpga-baseline" {
+      nativeBuildInputs = [ pkgs.python3 pkgs.dtc ];
+    } ''
+      python3 ${./tests/test_baseline.py} ${./inspect} ${inspect}/bin/fpga-inspect ${vendor.source}
+      for overlay in cape-gpios pcie; do
+        fdtget -l ${vendor.overlays}/$overlay.dtbo / > /dev/null
+      done
+      touch "$out"
+    '';
     fpga-simulation = pkgs.runCommand "fpga-simulation" {} ''
       ${demo}/bin/fpga-register-demo --vcd > "$out"
       grep -q '^PASS:' "$out"

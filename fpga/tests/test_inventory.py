@@ -94,6 +94,36 @@ class InventoryTests(unittest.TestCase):
         (self.dt / "compatible").write_bytes(b"beagle,beaglev-fire-other\0")
         self.assertNotEqual(self.collect().returncode, 0)
 
+    def test_cape_metadata(self):
+        clock = self.dt / "fabric-clk3"
+        clock.mkdir()
+        (clock / "phandle").write_bytes(struct.pack(">I", 59))
+        (clock / "clock-frequency").write_bytes(struct.pack(">I", 50000000))
+        bus = self.dt / "fabric-bus@40000000"
+        chip = bus / "gpio@41200000"
+        hog = chip / "vio_enable"
+        hog.mkdir(parents=True)
+        (chip / "ngpios").write_bytes(struct.pack(">I", 4))
+        (chip / "gpio-line-names").write_bytes(b"\0P9_12\0\0\0")
+        (chip / "clocks").write_bytes(struct.pack(">I", 59))
+        (hog / "gpio-hog").touch()
+        (hog / "gpios").write_bytes(struct.pack(">II", 1, 0))
+        (hog / "output_high").touch()
+        pwm = bus / "pwm@41000000"
+        pwm.mkdir()
+        device = self.root / "sys/class/pwm/pwmchip9"
+        (device / "device").mkdir(parents=True)
+        (device / "device/of_node").symlink_to(pwm)
+        (device / "npwm").write_text("16\n")
+        report = self.report()
+        path = "/" + bus.name + "/" + chip.name
+        self.assertEqual(report["gpio"][path], dict(count=4, lines=["", "P9_12", "", ""]))
+        self.assertEqual(report["gpioHogs"][path + "/vio_enable"]["states"], ["output_high"])
+        devices = report["fabric"]["/" + bus.name]["devices"]
+        self.assertNotIn("vio_enable", devices)
+        self.assertEqual(devices[chip.name]["clock"], dict(path="/fabric-clk3", frequencyHz=50000000))
+        self.assertEqual(report["pwmChannels"], {"/fabric-bus@40000000/pwm@41000000": 16})
+
     def test_reject_truncated_data(self):
         with self.assertRaises(ValueError):
             inventory(b"kernel\0something")
