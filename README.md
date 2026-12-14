@@ -972,7 +972,44 @@ To reproduce the findings on the host, run
 `nix build -L .#legacyPackages.x86_64-linux.heavyChecks.fpga-device-tree`.
 It applies the vendor overlays in both orders to a copy of the NixOS device
 tree. The overlay build may warn about properties inherited from that tree.
-These analysis files are separate from the boot image.
+The test also checks the optional fix below and rejects mismatched hardware
+descriptions before boot.
+
+#### Try the P8 and P9 GPIO drivers
+
+This option is off by default. Use it only with the reference design above.
+Disconnect external circuits from both headers and have a serial console
+ready. Add this line to your NixOS configuration and build a new system.
+
+```nix
+hardware.beaglevFire.gpioCompatibility.enable = true;
+```
+
+After the vendor overlays load, U-Boot checks the device tree in RAM.
+It restores the two GPIO driver identifiers, reserves the 14 unconnected
+P9 positions and removes the duplicate voltage request. It keeps the
+original voltage setting. If a check fails, the trial stops before Linux.
+
+For a one-time test, copy the completed system to the board. Set `system`
+to its full `/nix/store/…-nixos-system-…` path. On the board, run
+
+```sh
+sudo "$system/sw/bin/beaglev-fire-boot" stage "$system"
+sudo beaglev-fire-boot status
+```
+
+Staging needs a free slot under the candidate's `configurationLimit` and
+enough boot space. It keeps all existing generations and leaves the default
+unchanged. Use the new ID for a [one-time serial boot](#select-a-previous-generation).
+On the host, replace `HOST` with your SSH destination and run
+
+```sh
+nix run .#fpga-inspect -- --ssh HOST --check-gpio-compatibility
+```
+
+This checks driver binding, line names, reserved positions and PWM metadata.
+It does not exercise the pins. Reboot normally to return to your default
+system. A later rebuild may remove the trial to free a slot.
 
 #### Plan for gateware recovery
 

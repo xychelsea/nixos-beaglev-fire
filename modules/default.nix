@@ -46,6 +46,7 @@ in
   boot.kernelModules.atkbd = lib.mkForce false;
 
   system.build.fitImage = import ../packages/fit-image {
+    gpioCompatibility = config.hardware.beaglevFire.gpioCompatibility.enable;
     pkgs = pkgs.buildPackages;
     toplevel = config.system.build.toplevel;
     inherit (config.boot) kernelParams;

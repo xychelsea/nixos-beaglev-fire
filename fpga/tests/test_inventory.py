@@ -105,6 +105,7 @@ class InventoryTests(unittest.TestCase):
         hog.mkdir(parents=True)
         (chip / "ngpios").write_bytes(struct.pack(">I", 4))
         (chip / "gpio-line-names").write_bytes(b"\0P9_12\0\0\0")
+        (chip / "gpio-reserved-ranges").write_bytes(struct.pack(">4I", 0, 1, 2, 2))
         (chip / "clocks").write_bytes(struct.pack(">I", 59))
         (hog / "gpio-hog").touch()
         (hog / "gpios").write_bytes(struct.pack(">II", 1, 0))
@@ -117,7 +118,8 @@ class InventoryTests(unittest.TestCase):
         (device / "npwm").write_text("16\n")
         report = self.report()
         path = "/" + bus.name + "/" + chip.name
-        self.assertEqual(report["gpio"][path], dict(count=4, lines=["", "P9_12", "", ""]))
+        self.assertEqual(report["gpio"][path], dict(count=4, lines=["", "P9_12", "", ""],
+                                                     reservedRanges=[[0, 1], [2, 2]]))
         self.assertEqual(report["gpioHogs"][path + "/vio_enable"]["states"], ["output_high"])
         devices = report["fabric"]["/" + bus.name]["devices"]
         self.assertNotIn("vio_enable", devices)

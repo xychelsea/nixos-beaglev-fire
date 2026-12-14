@@ -1,5 +1,6 @@
 """Compare observed Linux metadata with the stock BeagleV Fire design."""
 import json
+from copy import deepcopy
 from pathlib import Path
 
 BASELINE = json.loads(Path(__file__).with_name("baseline.json").read_text())
@@ -47,6 +48,12 @@ def validate_report(report):
     for chip in report.get("gpio", {}).values():
         fields(chip, count=(int, type(None)), lines=list)
         strings(chip["lines"])
+        ranges = chip.get("reservedRanges", [])
+        if not isinstance(ranges, list) or any(
+            not isinstance(pair, list) or len(pair) != 2 or
+            any(type(n) is not int or n < 0 for n in pair) for pair in ranges
+        ):
+            raise ValueError("invalid GPIO reserved ranges")
     for hog in report.get("gpioHogs", {}).values():
         fields(hog, name=str, line=int, flags=int, states=list)
         strings(hog["states"])
@@ -68,10 +75,16 @@ def _strings(value):
             yield from _strings(item)
 
 
-def compare(report):
+def compare(report, *, gpio_compatibility=False):
     """Ignore enumeration order and Linux-assigned chip numbers."""
-    ref = BASELINE
+    ref = deepcopy(BASELINE)
     cape = ref["cape"]
+    if gpio_compatibility:
+        for name in cape["gpio"]:
+            ref["fabric"][cape["bus"]][name].update(
+                compatible="microchip,coregpio-rtl-v3", driver="microchip,mpfs-gpio")
+        del ref["vioHogs"]["/soc/gpio@20122000/vio_enable"]
+        ref["classCounts"]["gpio"] += 2
     result = {"matches": [], "limitations": [], "unavailable": [], "differences": []}
 
     def check(label, actual, expected):
@@ -107,7 +120,7 @@ def compare(report):
                   spec["registers"])
             actual = (node["status"], node["compatible"], node["driver"])
             reference = (spec.get("status", "okay"), [spec["compatible"]], spec["driver"])
-            if check(label, actual, reference) and name in cape["gpio"]:
+            if check(label, actual, reference) and name in cape["gpio"] and not gpio_compatibility:
                 result["limitations"].append(f"{name} uses microchip,core-gpio and has no bound driver")
             if path != cape["bus"] or (name not in cape["gpio"] and name not in cape["pwmChannels"]):
                 continue
@@ -118,7 +131,11 @@ def compare(report):
             if name in cape["gpio"]:
                 lines = cape["gpio"][name]
                 if "gpio" in report:
-                    check(name + " line map", report["gpio"].get(label), dict(count=len(lines), lines=lines))
+                    expected_chip = dict(count=len(lines), lines=lines)
+                    if gpio_compatibility and name == "gpio@41200000":
+                        expected_chip["reservedRanges"] = [[0, 1], [2, 2], [5, 5], [11, 1],
+                                                           [13, 1], [15, 2], [18, 1], [20, 1]]
+                    check(name + " line map", report["gpio"].get(label), expected_chip)
                 else:
                     result["unavailable"].append(name + " line map")
             else:
@@ -131,7 +148,7 @@ def compare(report):
     if "gpioHogs" in report:
         vio = {key: hog for key, hog in report["gpioHogs"].items()
                if key.startswith("/soc/gpio@20122000/") and hog["line"] == 30}
-        if check("GPIO2 line 30", vio, ref["vioHogs"]):
+        if check("GPIO2 line 30", vio, ref["vioHogs"]) and not gpio_compatibility:
             result["limitations"].append("VIO_ENABLE is requested twice. Linux ignores the output_high spelling.")
     else:
         result["unavailable"].append("GPIO hogs")
@@ -146,4 +163,6 @@ def compare(report):
     else:
         for name in ref["kernelOptions"]:
             check(name, report["kernelConfig"].get(name), "y")
+    if gpio_compatibility and result["unavailable"]:
+        result["differences"].append("Insufficient metadata to confirm GPIO compatibility")
     return result

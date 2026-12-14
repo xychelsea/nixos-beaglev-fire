@@ -93,13 +93,18 @@ heavy = {
   fpga-device-tree = let
     boardPkgs = bsp.packages.x86_64-linux;
     tree = cross.config.hardware.deviceTree;
+    trial = (lifecycleCross.extendModules {
+      modules = [ { hardware.beaglevFire.gpioCompatibility.enable = true; } ];
+    }).config.system.build;
   in pkgs.runCommand "beaglev-fire-fpga-device-tree" {
     nativeBuildInputs = [ pkgs.python3 pkgs.dtc ];
   } ''
     set -o pipefail
     python3 ${../fpga/tests/check_device_tree.py} \
       ${tree.package}/${tree.name} ${boardPkgs.fpga-vendor-overlays} \
-      ${boardPkgs.fpga-hardware-baseline} ${boardPkgs.source} | tee "$out"
+      ${boardPkgs.fpga-hardware-baseline} ${boardPkgs.source} \
+      ${trial.fitImage}/nixos_boot.cmd ${trial.toplevel}/boot.json \
+      ${./boot-script-harness.sh} ${../packages/fit-image} | tee "$out"
   '';
   kernel-features = pkgs.runCommand "beaglev-fire-kernel-features" {
     nativeBuildInputs = [ pkgs.python3 ];

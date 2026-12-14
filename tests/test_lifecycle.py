@@ -135,6 +135,50 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue((self.manager.roots / ("a" * 32)).is_symlink())
         self.assertTrue((self.fat / "boot.scr.uimg").is_file())
 
+    def test_stage_preserves_unregistered_files(self):
+        self.install_initial()
+        foreign = self.generation(self.b)
+        foreign.parent.mkdir()
+        foreign.write_bytes(b"unmanaged")
+        with self.assertRaisesRegex(ValueError, "Unregistered"):
+            self.manager.install(str(self.b), select=False)
+        self.manager.resume()
+        self.assertEqual(foreign.read_bytes(), b"unmanaged")
+
+    def test_stage_gpio_trial_without_changing_selection(self):
+        self.install_initial()
+        self.manager.install(str(self.b))
+        before = self.manager.state()
+        recovery = (self.fat / "nixos/recovery.scr").read_bytes()
+        path = self.c / "boot.json"
+        spec = m.read_json(path)
+        extension = spec["org.nixos.beaglev-fire.boot.v1"]
+        extension["gpioCompatibility"] = "false"
+        m.json_write(path, spec)
+        with self.assertRaisesRegex(ValueError, "GPIO compatibility"):
+            self.manager.bootspec(str(self.c))
+        extension["gpioCompatibility"] = True
+        m.json_write(path, spec)
+        with self.assertRaisesRegex(ValueError, "evict"):
+            self.manager.install(str(self.c), select=False)
+        self.config["configurationLimit"] = 3
+        with patch.object(self.manager, "available", return_value=0), self.assertRaisesRegex(ValueError, "evict"):
+            self.manager.install(str(self.c), select=False)
+        self.assertEqual(self.manager.state(), before)
+        self.assertFalse((self.manager.home / "pending.json").exists())
+        self.assertFalse((self.manager.roots / ("c" * 32)).is_symlink())
+        self.manager.install(str(self.c), select=False)
+        self.manager.install(str(self.c), select=False)
+        state = self.manager.state()
+        entry = state["entries"].pop("c" * 32)
+        self.assertEqual(state, before)
+        self.assertEqual((self.fat / "nixos/recovery.scr").read_bytes(), recovery)
+        self.assertEqual((self.manager.roots / ("c" * 32)).resolve(), self.c)
+        self.assertNotIn("gpio-reserved-ranges", self.generation(self.b, "nixos_boot.cmd").read_text())
+        args = m.bootargs(str(self.c), ["root=fstab"])
+        self.assertEqual(self.generation(self.c, "nixos_boot.cmd").read_bytes(),
+                         script_bytes(args, entry["fit"], self.generation(self.c).stat().st_size, True))
+
     def test_actual_nix_gc_respects_lifecycle_roots(self):
         # This is a separate local store. Never run GC against the host daemon.
         isolated = self.base / "isolated-nix"

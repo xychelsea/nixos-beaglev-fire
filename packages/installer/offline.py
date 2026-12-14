@@ -112,7 +112,8 @@ class OfflineManager(Manager):
                 for name in BUNDLE_FILES:
                     shutil.copyfile(Path(bundle) / name, candidate / name)
                 fit = f"nixos/generations/{key}/beaglev_fire-nixos.itb"
-                script = script_bytes(original["bootargs"], fit, (candidate / "beaglev_fire-nixos.itb").stat().st_size)
+                script = script_bytes(original["bootargs"], fit, (candidate / "beaglev_fire-nixos.itb").stat().st_size,
+                                      data.get("gpioCompatibility", False))
                 (candidate / "nixos_boot.cmd").write_bytes(script)
                 compile_script(script, candidate / "nixos_boot.scr")
                 manifest = make_manifest(candidate, system, data["kernelRelease"],

@@ -1,5 +1,6 @@
 """Offline comparison tests. No board, SSH server or private capture required."""
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -41,11 +42,11 @@ class BaselineTests(unittest.TestCase):
     def setUp(self):
         self.report = fixture()
 
-    def cli(self, status, *args):
+    def cli(self, status, *args, mode="--check-default"):
         with tempfile.TemporaryDirectory() as tmp:
             capture = Path(tmp) / "inventory.json"
             capture.write_text(json.dumps(self.report))
-            result = subprocess.run([inspector, "--from-json", capture, "--check-default", *args],
+            result = subprocess.run([inspector, "--from-json", capture, mode, *args],
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, status, result.stderr)
             return result
@@ -59,6 +60,11 @@ class BaselineTests(unittest.TestCase):
             count = len(BASELINE["cape"]["gpio"][name])
             self.assertIn("CoreGPIO:3.2.102", text)
             self.assertIn(f'"IO_NUM:{count}"', text)
+        wiring = (source / "script_support/components/CAPE/DEFAULT/P9_GPIO.tcl").read_text()
+        connected = {i for i, label in enumerate(BASELINE["cape"]["gpio"]["gpio@41200000"]) if label}
+        for signal, pin in [("IN", "Y"), ("OE", "E"), ("OUT", "D")]:
+            pattern = rf'CoreGPIO_P9_0:GPIO_{signal}\[(\d+):\1\]" "GPIO_\1_BIBUF:{pin}"'
+            self.assertEqual({int(i) for i in re.findall(pattern, wiring)}, connected)
 
     def test_known_limitations(self):
         self.report["comparison"] = {"differences": ["stale saved comparison"]}
@@ -67,6 +73,26 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(result["unavailable"], [])
         self.assertEqual(len(result["limitations"]), 3)
         self.assertIn("VIO_ENABLE", self.cli(0).stdout)
+
+    def test_gpio_compatibility_is_a_separate_strict_check(self):
+        mode = "--check-gpio-compatibility"
+        self.cli(1, mode=mode)
+        self.cli(2, mode)
+        bus = BASELINE["cape"]["bus"]
+        for name in BASELINE["cape"]["gpio"]:
+            self.report["fabric"][bus]["devices"][name].update(
+                compatible=["microchip,coregpio-rtl-v3"], driver="microchip,mpfs-gpio")
+            self.report["classes"]["gpio"][name] = ""
+        del self.report["gpioHogs"]["/soc/gpio@20122000/vio_enable"]
+        chip = self.report["gpio"][bus + "/gpio@41200000"]
+        self.cli(1, mode=mode)
+        chip["reservedRanges"] = [[0, 1], [2, 2], [5, 5], [11, 1], [13, 1], [15, 2], [18, 1], [20, 1]]
+        self.assertEqual(json.loads(self.cli(0, "--json", mode=mode).stdout)["comparison"]["limitations"], [])
+        self.cli(1)
+        del self.report["pwmChannels"]
+        self.cli(1, mode=mode)
+        chip["reservedRanges"] = [[-1, 1]]
+        self.cli(2, mode=mode)
 
     def test_legacy_fields_and_missing_optional_classes(self):
         for key in ("pwmChannels", "gpio", "gpioHogs"):

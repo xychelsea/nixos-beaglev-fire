@@ -22,7 +22,7 @@ for prop in "$dt"/{model,#address-cells} "$dt"/chosen/overlays/* \
     "$dt"/fabric-clk*/{phandle,clock-frequency} \
     "$dt"/fabric*bus@*/{#address-cells,#size-cells,reg,ranges} \
     "$dt"/fabric*bus@*/*@*/{compatible,reg,status,clocks} \
-    "$dt"/{soc,fabric*bus@*}/gpio@*/{ngpios,gpio-line-names} \
+    "$dt"/{soc,fabric*bus@*}/gpio@*/{ngpios,gpio-line-names,gpio-reserved-ranges} \
     "$dt"/{soc,fabric*bus@*}/gpio@*/*/{gpio-hog,gpios,line-name,input,output-high,output-low,output_high,output_low}; do
     [[ -f "$prop" && -r "$prop" ]] || continue
     emit "dt${prop#"$dt"}" "$(od -An -v -tx1 "$prop")"

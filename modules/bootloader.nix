@@ -8,6 +8,8 @@ let
   };
   installer = import ../packages/bootloader { inherit pkgs settings; };
 in {
+  options.hardware.beaglevFire.gpioCompatibility.enable = lib.mkEnableOption
+    "post-overlay GPIO corrections for the verified BeagleV Fire default cape";
   options.boot.loader.beaglev-fire = {
     enable = lib.mkEnableOption "BeagleV Fire FIT generation installation";
     firmwareMountPoint = lib.mkOption {
@@ -53,6 +55,8 @@ in {
     boot.bootspec.extensions."org.nixos.beaglev-fire.boot.v1" = {
       devicetree = "${config.hardware.deviceTree.package}/${config.hardware.deviceTree.name}";
       kernelRelease = config.boot.kernelPackages.kernel.modDirVersion;
+    } // lib.optionalAttrs config.hardware.beaglevFire.gpioCompatibility.enable {
+      gpioCompatibility = true;
     };
     system.build.beaglevFireBootloader = installer;
     # This output depends on the completed system; never add it to that system's
