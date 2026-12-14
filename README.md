@@ -23,7 +23,7 @@ step installs a source-built U-Boot payload on eMMC.
 [Update and roll back](#update-and-roll-back) · [Recovery](#recovery) ·
 [Use the module in your own flake](#use-the-module-in-your-own-flake) ·
 [How boot works](#how-boot-works) · [Development](#development) ·
-[Known limitations](#known-limitations)
+[Explore the FPGA](#explore-the-fpga) · [Known limitations](#known-limitations)
 
 ## What works
 
@@ -883,8 +883,51 @@ directories.
 | `packages/boot-firmware/` | U-Boot and the setup scripts for blank eMMC. |
 | `packages/installer/` | `beaglev-fire-installer`, the host installer. |
 | `packages/boot-test/` | A separate BusyBox diagnostic FIT. |
+| `fpga/` | Read-only board inspector and a simulated register bank. |
 | `templates/default/` | The configuration repository template. |
 | `tests/` | Checks, integration scripts, and on-board runtime checks. |
+
+### Explore the FPGA
+
+**Host, in this repository** — You can try the simulation without a board.
+Run `nix run .#fpga-register-demo` and look for `PASS: 283 APB transfers`.
+The [example](fpga/examples/apb-registers) simulates a small peripheral on
+the Advanced Peripheral Bus (APB3). The testbench acts as the CPU and checks
+each read and write, including what happens after a reset or an invalid access.
+
+| Byte offset | 32-bit register | Access |
+| --- | --- | --- |
+| `0x00` | Device ID `0x42564631` (“BVF1”) | Read only |
+| `0x04` | Scratch value, cleared by reset | Read and write |
+| `0x08` | Version `0x00010000` (1.0) | Read only |
+
+These offsets belong to the simulation. The example has no assigned address
+on the board. To see the signals change over time, use a graphical host.
+
+```sh
+nix develop .#fpga
+fpga-register-demo --vcd
+gtkwave registers.vcd
+```
+
+The shell includes Icarus Verilog for simulation, Verilator for lint checks,
+Yosys for generic synthesis, GTKWave for viewing waveforms, and Python.
+Move or rename `registers.vcd` before generating another waveform.
+
+**With a running board** — Replace `HOST` with a working SSH destination
+such as `nixos@beaglev-fire`. The inspector uses key-based SSH and reads
+Linux device information without administrator access.
+
+```sh
+nix run .#fpga-inspect -- --ssh HOST
+nix run .#fpga-inspect -- --ssh HOST --json
+```
+
+Use `-F FILE` for a custom SSH configuration. From a checkout on the board,
+omit `--ssh HOST`. The report lists overlays, bus address ranges, device
+drivers and kernel options when available. A device tree entry describes
+what Linux expects. It cannot prove that the hardware responds. These tools
+leave the FPGA and its registers untouched.
 
 ### Flake outputs
 
@@ -901,6 +944,9 @@ directories.
 | `legacyPackages.x86_64-linux.heavyChecks` | Kernel and full-system checks (see [Tests](#tests)). |
 | `legacyPackages.x86_64-linux.cacheRoot` | Everything pushed to the binary cache. |
 | `devShells.x86_64-linux.default` | Development tools. |
+| `packages.{x86_64-linux,riscv64-linux}.fpga-inspect` | Read-only Linux device inventory. |
+| `packages.x86_64-linux.fpga-register-demo` | Run the register simulation. |
+| `devShells.x86_64-linux.fpga` | FPGA simulation and design tools. |
 
 Configurations that import the board module expose `system.build.fitImage`.
 Lifecycle-enabled configurations also expose
@@ -910,6 +956,7 @@ Lifecycle-enabled configurations also expose
 
 The pull-request checks don't compile the kernel. They cover:
 - `nix flake check`: evaluation, the Python unit tests, and FIT construction
+- FPGA inventory fixtures, APB simulation, Verilator lint and generic Yosys synthesis
 - shellcheck and actionlint
 - the template, evaluated as a separate flake
 

@@ -37,6 +37,7 @@
         overlays = [ self.overlays.default ];
       };
 
+      fpga = import ./fpga { inherit pkgs; };
       crossPkgs = pkgs.pkgsCross.riscv64;
 
       patchedSource = crossPkgs.beaglevFire.source;
@@ -82,18 +83,22 @@
 
       # Native builds on the board itself.
       packages.riscv64-linux = let
-        nativeBoard = (import nixpkgs {
+        nativePkgs = import nixpkgs {
           system = "riscv64-linux";
           overlays = [ self.overlays.default ];
-        }).beaglevFire;
+        };
+        nativeBoard = nativePkgs.beaglevFire;
       in {
         inherit (nativeBoard) kernel;
+        fpga-inspect = (import ./fpga { pkgs = nativePkgs; }).inspect;
         kernel-config = nativeBoard.kernel.configfile;
         default = nativeBoard.kernel;
       };
 
       packages.${system} = {
         inherit kernel installer;
+        fpga-inspect = fpga.inspect;
+        fpga-register-demo = fpga.demo;
         boot-firmware = import ./packages/boot-firmware { inherit pkgs crossPkgs beagle-src; };
         recovery-kit = pkgs.runCommand "beaglev-fire-recovery-kit" {} ''
           mkdir -p $out/bin $out/diagnostics
@@ -149,30 +154,33 @@
         program = "${installer}/bin/beaglev-fire-installer";
       };
 
-      checks.${system} = tests.fast;
+      checks.${system} = tests.fast // fpga.checks;
 
-      devShells.${system}.default = pkgs.mkShell {
-        packages = with pkgs; [
-          nix
-          systemd
-          git
-          dtc
-          ubootTools
-          gzip
-          cpio
-          file
-          binutils
-          jq
-          python3
-          e2fsprogs
-          dosfstools
-          btrfs-progs
-          compsize
-          nixos-install-tools
-          actionlint
-          shellcheck
-          installer
-        ];
+      devShells.${system} = {
+        fpga = fpga.shell;
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            nix
+            systemd
+            git
+            dtc
+            ubootTools
+            gzip
+            cpio
+            file
+            binutils
+            jq
+            python3
+            e2fsprogs
+            dosfstools
+            btrfs-progs
+            compsize
+            nixos-install-tools
+            actionlint
+            shellcheck
+            installer
+          ];
+        };
       };
     };
 }
