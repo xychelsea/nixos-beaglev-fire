@@ -87,7 +87,9 @@ class BaselineTests(unittest.TestCase):
         chip = self.report["gpio"][bus + "/gpio@41200000"]
         self.cli(1, mode=mode)
         chip["reservedRanges"] = [[0, 1], [2, 2], [5, 5], [11, 1], [13, 1], [15, 2], [18, 1], [20, 1]]
-        self.assertEqual(json.loads(self.cli(0, "--json", mode=mode).stdout)["comparison"]["limitations"], [])
+        limits = json.loads(self.cli(0, "--json", mode=mode).stdout)["comparison"]["limitations"]
+        self.assertIn("electrical release", limits[0])
+        self.assertIn("Metadata only", self.cli(0, mode=mode).stdout)
         self.cli(1)
         del self.report["pwmChannels"]
         self.cli(1, mode=mode)

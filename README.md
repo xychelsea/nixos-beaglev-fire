@@ -883,7 +883,8 @@ directories.
 | `packages/boot-firmware/` | U-Boot and the setup scripts for blank eMMC. |
 | `packages/installer/` | `beaglev-fire-installer`, the host installer. |
 | `packages/boot-test/` | A separate BusyBox diagnostic FIT. |
-| `fpga/` | Read-only board inspector and a simulated register bank. |
+| `fpga/` | Board inspector, GPIO loopback test, and simulated register bank. |
+| `docs/images/` | [GPIO loopback](#gpio-loopback-testing) wiring diagram and photo. |
 | `templates/default/` | The configuration repository template. |
 | `tests/` | Checks, integration scripts, and on-board runtime checks. |
 
@@ -965,8 +966,8 @@ On this design the cape overlay changes the driver identifier for P8 and P9,
 leaving two GPIO controllers unbound. The base tree and cape overlay both
 request the voltage-enable line. Linux ignores the overlay's misspelled
 `output_high` setting. [Issue #8](https://github.com/xychelsea/nixos-beaglev-fire/issues/8)
-tracks the diagnosis and physical pin tests. The three PWM controllers
-each report 16 channels. Pin behavior remains untested.
+tracks the diagnosis and [GPIO loopback tests](#gpio-loopback-testing).
+The three PWM controllers each report 16 channels. Their outputs remain untested.
 
 To reproduce the findings on the host, run
 `nix build -L .#legacyPackages.x86_64-linux.heavyChecks.fpga-device-tree`.
@@ -1011,6 +1012,41 @@ This checks driver binding, line names, reserved positions and PWM metadata.
 It does not exercise the pins. Reboot normally to return to your default
 system. A later rebuild may remove the trial to free a slot.
 
+#### GPIO loopback testing
+
+**Electrical testing is suspended.** Keep both headers clear. If the
+fixture is still attached, shut down Linux and disconnect all board power,
+including USB power, before removing it.
+
+The [hardware trial](https://github.com/xychelsea/nixos-beaglev-fire/pull/16)
+connected P8.31 to P9.12 through a 1 kΩ resistor. P9.12 read low when
+software set P8.31 high. Linux can report the value it last wrote instead
+of the level at the pin. We also need to verify that the FPGA stops driving
+a pin when Linux releases it.
+
+The images show the previous setup. Open either image for a larger view.
+The resistor joined separate breadboard rows A1 and A5. The jumpers ran
+from C1 to P8.31 and from C5 to P9.12. See the
+[header pin numbers](https://docs.beagleboard.org/boards/beaglev/fire/04-expansion.html).
+
+| Wiring diagram | Example setup |
+| --- | --- |
+| [![P8.31 connects to C1 and P9.12 to C5. A 1 kΩ resistor links A1 to A5.](docs/images/gpio-loopback.png)](docs/images/gpio-loopback.png) | [![BeagleV Fire with two jumper leads, a breadboard, and a serial debug probe](docs/images/gpio-loopback-photo.jpg)](docs/images/gpio-loopback-photo.jpg) |
+
+With the [GPIO-compatible system](#try-the-p8-and-p9-gpio-drivers)
+running, you can check line names and ownership without requesting either
+pin. On the host, replace `HOST` with your SSH destination.
+
+```sh
+pkg=$(nix build --no-link --print-out-paths .#fpga-gpio-test)
+nix-store --export $(nix-store -qR "$pkg") | ssh HOST 'sudo -n nix-store --import'
+ssh HOST "sudo -n $pkg/bin/fpga-gpio-test --inspect"
+```
+
+The current package blocks `--inputs` and `--loopback` even with wiring
+confirmation. Older builds lack this protection. A successful inspection
+only confirms Linux metadata.
+
 #### Plan for gateware recovery
 
 NixOS rollback restores an operating system generation. It cannot restore
@@ -1046,6 +1082,7 @@ and [issue #12](https://github.com/xychelsea/nixos-beaglev-fire/issues/12).
 | `legacyPackages.x86_64-linux.cacheRoot` | Everything pushed to the binary cache. |
 | `devShells.x86_64-linux.default` | Development tools. |
 | `packages.{x86_64-linux,riscv64-linux}.fpga-inspect` | Read-only Linux device inventory. |
+| `packages.{x86_64-linux,riscv64-linux}.fpga-gpio-test` | Read-only inspection of P8.31 and P9.12 on RISC-V. |
 | `packages.x86_64-linux.fpga-register-demo` | Run the register simulation. |
 | `packages.x86_64-linux.fpga-gateware-source` | Pinned vendor design sources for inspection. |
 | `packages.x86_64-linux.fpga-vendor-overlays` | Original overlay sources and compiled device-tree overlays. |
