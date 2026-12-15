@@ -32,10 +32,20 @@ let
   };
 in {
   inherit demo inspect vendor;
+  gpioTest = import ./gpio-test { inherit pkgs inspect; };
   shell = pkgs.mkShell {
     packages = with pkgs; [ iverilog verilator yosys gtkwave python3 demo inspect ];
   };
   checks = {
+    fpga-gpio-test = pkgs.runCommand "fpga-gpio-test-check" {
+      nativeBuildInputs = [ pkgs.stdenv.cc pkgs.python3 ];
+    } ''
+      cc -std=gnu11 -Wall -Wextra -Werror -DCHIP_PATTERN='"chip*"' -DMARKER='"armed"' \
+        ${./gpio-test/loopback.c} ${./tests/gpio-fake.c} \
+        -Wl,--wrap=ioctl,--wrap=close,--wrap=nanosleep -o worker
+      python3 ${./tests/test_gpio.py} ${vendor.source}
+      touch "$out"
+    '';
     fpga-baseline = pkgs.runCommand "fpga-baseline" {
       nativeBuildInputs = [ pkgs.python3 pkgs.dtc ];
     } ''

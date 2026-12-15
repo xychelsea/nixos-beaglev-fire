@@ -90,6 +90,7 @@ fast = (import ./public-api.nix { inherit pkgs nixpkgs bsp native cross; }) // {
 
 # Checks that build the kernel or full cross systems; run by full-build.yml.
 heavy = {
+  fpga-gpio-test = bsp.packages.x86_64-linux.fpga-gpio-test;
   fpga-device-tree = let
     boardPkgs = bsp.packages.x86_64-linux;
     tree = cross.config.hardware.deviceTree;

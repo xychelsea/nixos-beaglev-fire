@@ -1011,6 +1011,48 @@ This checks driver binding, line names, reserved positions and PWM metadata.
 It does not exercise the pins. Reboot normally to return to your default
 system. A later rebuild may remove the trial to free a slot.
 
+#### GPIO loopback testing
+
+A loopback connects one output to a different input. This optional test
+uses only **P8.31** and **P9.12** on the reference design. It changes
+which pin sends the signal halfway through. Keep a serial console open.
+
+1. Stage the GPIO-compatible system above. Shut down Linux and disconnect
+   board power before touching the headers.
+2. Check the [header pin numbers](https://docs.beagleboard.org/boards/beaglev/fire/04-expansion.html).
+   Connect **P8.31 — 1 kΩ resistor — P9.12**. Leave both headers otherwise
+   clear. Never connect an external supply or a power pin.
+3. Power up and select the staged system once. Check that HSS reports
+   the reference design and version above. Wait for Linux to finish booting.
+
+On the build host, replace `HOST` with your SSH destination. The transfer
+requires an account with permission to import the locally built store paths.
+
+```sh
+pkg=$(nix build --no-link --print-out-paths .#fpga-gpio-test)
+nix-store --export $(nix-store -qR "$pkg") | ssh HOST 'sudo -n nix-store --import'
+ssh HOST "sudo -n $pkg/bin/fpga-gpio-test --inspect"
+ssh HOST "sudo -n $pkg/bin/fpga-gpio-test --inputs"
+```
+
+Continue only if both checks pass and you have verified the wiring.
+The next command **drives the pins** one at a time.
+
+```sh
+ssh HOST "sudo -n $pkg/bin/fpga-gpio-test --loopback --confirm-wiring --json"
+```
+
+Look for `passed` and `released` both true, 10 slow and 100 repeated
+cycles per direction, and 602 matching input samples. This checks digital
+levels. It cannot measure voltage or signal quality.
+
+If the test fails or you lose contact, stop and check the serial console.
+The test requests input mode before releasing the pins. A systemd cleanup
+command also attempts this after a crash. Treat the pins as potentially
+driven if cleanup is uncertain. Shut down Linux, disconnect board power,
+remove the loopback and boot the confirmed system normally. Verify it with
+`fpga-inspect --check-default`.
+
 #### Plan for gateware recovery
 
 NixOS rollback restores an operating system generation. It cannot restore
@@ -1046,6 +1088,7 @@ and [issue #12](https://github.com/xychelsea/nixos-beaglev-fire/issues/12).
 | `legacyPackages.x86_64-linux.cacheRoot` | Everything pushed to the binary cache. |
 | `devShells.x86_64-linux.default` | Development tools. |
 | `packages.{x86_64-linux,riscv64-linux}.fpga-inspect` | Read-only Linux device inventory. |
+| `packages.{x86_64-linux,riscv64-linux}.fpga-gpio-test` | RISC-V test for the P8.31 and P9.12 loopback. |
 | `packages.x86_64-linux.fpga-register-demo` | Run the register simulation. |
 | `packages.x86_64-linux.fpga-gateware-source` | Pinned vendor design sources for inspection. |
 | `packages.x86_64-linux.fpga-vendor-overlays` | Original overlay sources and compiled device-tree overlays. |

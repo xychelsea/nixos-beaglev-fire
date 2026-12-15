@@ -91,6 +91,7 @@
       in {
         inherit (nativeBoard) kernel;
         fpga-inspect = (import ./fpga { pkgs = nativePkgs; }).inspect;
+        fpga-gpio-test = (import ./fpga { pkgs = nativePkgs; }).gpioTest;
         kernel-config = nativeBoard.kernel.configfile;
         default = nativeBoard.kernel;
       };
@@ -98,6 +99,7 @@
       packages.${system} = {
         inherit kernel installer;
         fpga-inspect = fpga.inspect;
+        fpga-gpio-test = (import ./fpga { pkgs = crossPkgs; }).gpioTest;
         fpga-register-demo = fpga.demo;
         fpga-gateware-source = fpga.vendor.source;
         fpga-vendor-overlays = fpga.vendor.overlays;
