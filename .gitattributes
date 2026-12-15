@@ -1,2 +1,3 @@
 # Unified patches contain context prefixes before tabs and blank lines.
 patches/*.patch -whitespace
+packages/kernel/patches/*.patch -whitespace

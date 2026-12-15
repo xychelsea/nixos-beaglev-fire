@@ -1,0 +1,171 @@
+--- a/drivers/gpio/gpio-mpfs.c
++++ b/drivers/gpio/gpio-mpfs.c
+@@ -11,6 +11,7 @@
+ #include <linux/gpio/driver.h>
+ #include <linux/init.h>
+ #include <linux/mod_devicetable.h>
++#include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
+@@ -47,6 +48,7 @@
+ 	struct regmap *regs;
+ 	const struct mpfs_gpio_reg_offsets *offsets;
+ 	struct gpio_chip gc;
++	unsigned int bvf_line;
+ };
+ 
+ static const struct regmap_config mpfs_gpio_regmap_config = {
+@@ -110,6 +112,112 @@
+ 			   value << gpio_index);
+ 
+ 	mpfs_gpio_get(gc, gpio_index);
++}
++
++/*
++ * Experimental BeagleV Fire cape. Only the two software-configurable
++ * lines can be requested. Do not infer input/output from a zero CONFIG:
++ * the original fixed design can read back zero after an input request.
++ */
++static int bvf_gpio_request(struct gpio_chip *gc, unsigned int index)
++{
++	struct mpfs_gpio_chip *chip = gpiochip_get_data(gc);
++
++	return index == chip->bvf_line ? 0 : -ENODEV;
++}
++
++static int bvf_update(struct mpfs_gpio_chip *chip, unsigned int reg,
++		      unsigned int mask, unsigned int value)
++{
++	unsigned int actual;
++	int ret;
++
++	ret = regmap_update_bits(chip->regs, reg, mask, value);
++	if (ret)
++		return ret;
++	ret = regmap_read(chip->regs, reg, &actual);
++	if (ret)
++		return ret;
++
++	return (actual & mask) == value ? 0 : -EIO;
++}
++
++static int bvf_gpio_input(struct gpio_chip *gc, unsigned int index)
++{
++	struct mpfs_gpio_chip *chip = gpiochip_get_data(gc);
++
++	return bvf_update(chip, MPFS_GPIO_CTRL(index), MPFS_GPIO_DIR_MASK,
++			  MPFS_GPIO_EN_IN);
++}
++
++static void bvf_gpio_release(struct gpio_chip *gc, unsigned int index)
++{
++	if (bvf_gpio_input(gc, index))
++		dev_err_ratelimited(gc->parent, "Cannot verify GPIO %u release\n", index);
++}
++
++static int bvf_gpio_direction(struct gpio_chip *gc, unsigned int index)
++{
++	struct mpfs_gpio_chip *chip = gpiochip_get_data(gc);
++	unsigned int cfg;
++	int ret;
++
++	ret = regmap_read(chip->regs, MPFS_GPIO_CTRL(index), &cfg);
++	if (ret)
++		return ret;
++	switch (cfg & MPFS_GPIO_DIR_MASK) {
++	case MPFS_GPIO_EN_IN:
++		return GPIO_LINE_DIRECTION_IN;
++	case MPFS_GPIO_EN_OUT | MPFS_GPIO_EN_OUT_BUF:
++		return GPIO_LINE_DIRECTION_OUT;
++	default:
++		return -EIO;
++	}
++}
++
++static int bvf_gpio_get(struct gpio_chip *gc, unsigned int index)
++{
++	struct mpfs_gpio_chip *chip = gpiochip_get_data(gc);
++	int dir = bvf_gpio_direction(gc, index);
++
++	if (dir < 0)
++		return dir;
++	return regmap_test_bits(chip->regs, dir == GPIO_LINE_DIRECTION_IN ?
++				chip->offsets->inp : chip->offsets->outp, BIT(index));
++}
++
++static int bvf_gpio_output(struct gpio_chip *gc, unsigned int index, int value)
++{
++	struct mpfs_gpio_chip *chip = gpiochip_get_data(gc);
++	int ret;
++
++	/* Enable the output register with the pad disconnected. Verify
++	 * the initial value before turning on the external buffer.
++	 */
++	ret = bvf_update(chip, MPFS_GPIO_CTRL(index), MPFS_GPIO_DIR_MASK,
++			 MPFS_GPIO_EN_OUT);
++	if (!ret)
++		ret = bvf_update(chip, chip->offsets->outp, BIT(index),
++				 value ? BIT(index) : 0);
++	if (!ret)
++		ret = bvf_update(chip, MPFS_GPIO_CTRL(index), MPFS_GPIO_DIR_MASK,
++				 MPFS_GPIO_EN_OUT | MPFS_GPIO_EN_OUT_BUF);
++	if (ret)
++		bvf_gpio_release(gc, index);
++
++	return ret;
++}
++
++/* Linux 6.12 has a void .set callback. Fail closed on write failure. */
++static void bvf_gpio_set(struct gpio_chip *gc, unsigned int index, int value)
++{
++	struct mpfs_gpio_chip *chip = gpiochip_get_data(gc);
++
++	if (bvf_gpio_direction(gc, index) != GPIO_LINE_DIRECTION_OUT ||
++	    bvf_update(chip, chip->offsets->outp, BIT(index), value ? BIT(index) : 0)) {
++		dev_err_ratelimited(gc->parent, "GPIO %u write failed\n", index);
++		bvf_gpio_release(gc, index);
++	}
+ }
+ 
+ static int mpfs_gpio_irq_set_type(struct irq_data *data, unsigned int type)
+@@ -245,6 +353,28 @@
+ 	mpfs_gpio->gc.parent = dev;
+ 	mpfs_gpio->gc.owner = THIS_MODULE;
+ 
++	if (of_device_is_compatible(node, "beagle,bvf-coregpio-lab-v1")) {
++		struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++
++		if (!of_machine_is_compatible("beagle,beaglev-fire") ||
++		    !res || resource_size(res) != 0x1000)
++			return -EINVAL;
++		if (res->start == 0x41100000 && ngpios == 16)
++			mpfs_gpio->bvf_line = 0;
++		else if (res->start == 0x41200000 && ngpios == 21)
++			mpfs_gpio->bvf_line = 1;
++		else
++			return -EINVAL;
++
++		mpfs_gpio->gc.request = bvf_gpio_request;
++		mpfs_gpio->gc.free = bvf_gpio_release;
++		mpfs_gpio->gc.direction_input = bvf_gpio_input;
++		mpfs_gpio->gc.direction_output = bvf_gpio_output;
++		mpfs_gpio->gc.get_direction = bvf_gpio_direction;
++		mpfs_gpio->gc.get = bvf_gpio_get;
++		mpfs_gpio->gc.set = bvf_gpio_set;
++	}
++
+ 	nirqs = of_irq_count(node);
+ 	if (nirqs > MPFS_MAX_NUM_GPIO) {
+ 		return -ENXIO;
+@@ -300,6 +430,10 @@
+ 		.compatible = "microchip,coregpio-rtl-v3",
+ 		.data = &coregpio_reg_offsets,
+ 	},
++	{
++		.compatible = "beagle,bvf-coregpio-lab-v1",
++		.data = &coregpio_reg_offsets,
++	},
+ 	{ /* end of list */ }
+ };
+ 

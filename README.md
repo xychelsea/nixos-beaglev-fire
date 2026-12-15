@@ -1047,6 +1047,63 @@ The current package blocks `--inputs` and `--loopback` even with wiring
 confirmation. Older builds lack this protection. A successful inspection
 only confirms Linux metadata.
 
+#### Check the GPIO experiment on a host
+
+No board is needed. **Do not install the experimental kernel or program
+the FPGA.** The normal installer and boot images still use the reference
+kernel and the vendor design.
+
+The vendor design fixes the configuration of both pins in the FPGA.
+After the trial, both configuration registers read zero. With that value,
+the Linux driver reads the output latch (the last value written) even
+when Linux requested an input. A host test reproduced this behavior.
+The voltage during the failed pulse is still unknown.
+
+The experiment lets software configure only P8.31 and P9.12. Its driver
+checks that each change took effect and sets the initial value before
+enabling the output. The test bench checks that only one end drives the
+connection and that both ends can release it.
+
+```sh
+nix build -L --no-link \
+  .#checks.x86_64-linux.fpga-gpio-driver \
+  .#checks.x86_64-linux.fpga-gpio-simulation
+```
+
+The first check runs Linux driver code against simulated registers.
+The second uses an open behavioral model. Neither verifies the actual
+Microchip IP. See the [CoreGPIO handbook](https://ww1.microchip.com/downloads/aemdocuments/documents/fpga/ProductDocuments/SupportingCollateral/CoreGPIO_HB.pdf)
+and [Microchip's direction control requirements](https://github.com/polarfire-soc/platform/blob/8d52d59d8d700a63fc4b5f4835646fe49fb75818/drivers/fpga_ip/CoreGPIO/core_gpio.h#L462-L474).
+
+<details>
+<summary>Verify with local Microchip tools</summary>
+
+Use Libero SoC 2022.3 and CoreGPIO 3.2.102 in a separate writable
+directory. Keep licensed tools and generated IP outside the repository
+and Nix store. To create the design without generating programming files,
+run the following from the repository root with Libero on your path.
+
+```sh
+src=$(nix build --no-link --print-out-paths .#fpga-gpio-candidate-source)
+work=$(mktemp -d)
+cp -R "$src/." "$work/"
+chmod -R u+w "$work"
+(cd "$work" && libero SCRIPT:BUILD_BVF_GATEWARE.tcl)
+```
+
+In the simulator for the generated project, compile the generated
+`CoreGPIO_P8_UPPER` and `CoreGPIO_P9` modules and their dependencies.
+Compile `fpga/coregpio/gpio_tb.sv` as SystemVerilog with
+`+define+BVF_VENDOR`. Omit `model.sv`. Run `gpio_tb` to completion and
+look for `PASS generated wrappers`. For comparison, repeat in a fresh
+directory with `.#fpga-gateware-source`. The original script needs
+`libero SCRIPT:BUILD_BVF_GATEWARE.tcl "SCRIPT_ARGS: ONLY_CREATE_DESIGN"`
+to stop before synthesis. Record the first failed transfer and the
+output-enable signals. A successful simulation still requires a separate
+hardware review before deployment.
+
+</details>
+
 #### Plan for gateware recovery
 
 NixOS rollback restores an operating system generation. It cannot restore
@@ -1085,6 +1142,8 @@ and [issue #12](https://github.com/xychelsea/nixos-beaglev-fire/issues/12).
 | `packages.{x86_64-linux,riscv64-linux}.fpga-gpio-test` | Read-only inspection of P8.31 and P9.12 on RISC-V. |
 | `packages.x86_64-linux.fpga-register-demo` | Run the register simulation. |
 | `packages.x86_64-linux.fpga-gateware-source` | Pinned vendor design sources for inspection. |
+| `packages.x86_64-linux.fpga-gpio-candidate-source` | Source for the [GPIO experiment](#check-the-gpio-experiment-on-a-host). |
+| `legacyPackages.x86_64-linux.coregpioLabKernel` | Experimental RISC-V kernel for build checks only. |
 | `packages.x86_64-linux.fpga-vendor-overlays` | Original overlay sources and compiled device-tree overlays. |
 | `packages.x86_64-linux.fpga-hardware-baseline` | Reference hardware and design information in JSON. |
 | `devShells.x86_64-linux.fpga` | FPGA simulation and design tools. |
