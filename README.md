@@ -883,7 +883,8 @@ directories.
 | `packages/boot-firmware/` | U-Boot and the setup scripts for blank eMMC. |
 | `packages/installer/` | `beaglev-fire-installer`, the host installer. |
 | `packages/boot-test/` | A separate BusyBox diagnostic FIT. |
-| `fpga/` | Read-only board inspector and a simulated register bank. |
+| `fpga/` | Board inspector, GPIO loopback test, and simulated register bank. |
+| `docs/images/` | [GPIO loopback](#gpio-loopback-testing) wiring diagram and photo. |
 | `templates/default/` | The configuration repository template. |
 | `tests/` | Checks, integration scripts, and on-board runtime checks. |
 
@@ -965,8 +966,8 @@ On this design the cape overlay changes the driver identifier for P8 and P9,
 leaving two GPIO controllers unbound. The base tree and cape overlay both
 request the voltage-enable line. Linux ignores the overlay's misspelled
 `output_high` setting. [Issue #8](https://github.com/xychelsea/nixos-beaglev-fire/issues/8)
-tracks the diagnosis and physical pin tests. The three PWM controllers
-each report 16 channels. Pin behavior remains untested.
+tracks the diagnosis and [GPIO loopback tests](#gpio-loopback-testing).
+The three PWM controllers each report 16 channels. Their outputs remain untested.
 
 To reproduce the findings on the host, run
 `nix build -L .#legacyPackages.x86_64-linux.heavyChecks.fpga-device-tree`.
@@ -1017,13 +1018,34 @@ A loopback connects one output to a different input. This optional test
 uses only **P8.31** and **P9.12** on the reference design. It changes
 which pin sends the signal halfway through. Keep a serial console open.
 
-1. Stage the GPIO-compatible system above. Shut down Linux and disconnect
-   board power before touching the headers.
-2. Check the [header pin numbers](https://docs.beagleboard.org/boards/beaglev/fire/04-expansion.html).
-   Connect **P8.31 — 1 kΩ resistor — P9.12**. Leave both headers otherwise
-   clear. Never connect an external supply or a power pin.
-3. Power up and select the staged system once. Check that HSS reports
-   the reference design and version above. Wait for Linux to finish booting.
+In the [hardware trial](https://github.com/xychelsea/nixos-beaglev-fire/pull/16),
+**P9.12 read low when software set P8.31 high**. The test stopped before
+checking the reverse direction.
+
+Stage the [GPIO-compatible system](#try-the-p8-and-p9-gpio-drivers).
+Shut down Linux and **disconnect all board power, including USB power**,
+before changing any wiring.
+
+| Wiring diagram | Example setup |
+| --- | --- |
+| [![P8.31 connects to C1 and P9.12 to C5. A 1 kΩ resistor links A1 to A5.](docs/images/gpio-loopback.png)](docs/images/gpio-loopback.png) | [![BeagleV Fire with two jumper leads, a breadboard, and a serial debug probe](docs/images/gpio-loopback-photo.jpg)](docs/images/gpio-loopback-photo.jpg) |
+
+Open either image for a larger view. The diagram shows the connections.
+Use the board labels and [header pin numbers](https://docs.beagleboard.org/boards/beaglev/fire/04-expansion.html)
+to find the pins on your board. The goal is **P8.31 — 1 kΩ resistor — P9.12**.
+
+1. Put the resistor legs in **A1** and **A5** on the breadboard. These
+   rows must be separate so the signal passes through the resistor.
+2. Plug one jumper into **C1** and another into **C5**. A1 and C1 share
+   one connected strip. A5 and C5 share another.
+3. With both jumpers still disconnected from the board, use a multimeter
+   if available. You should measure about 1 kΩ between the free ends.
+4. Connect the **C1 jumper to P8.31** and the **C5 jumper to P9.12**.
+   Leave both headers otherwise clear. Never connect either signal to a
+   power rail or an external supply.
+
+Power up and select the staged system once. Check that HSS reports
+the reference design and version above. Wait for Linux to finish booting.
 
 On the build host, replace `HOST` with your SSH destination. The transfer
 requires an account with permission to import the locally built store paths.
