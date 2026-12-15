@@ -163,6 +163,10 @@ def compare(report, *, gpio_compatibility=False):
     else:
         for name in ref["kernelOptions"]:
             check(name, report["kernelConfig"].get(name), "y")
+    if gpio_compatibility:
+        result["limitations"].append(
+            "Metadata only. GPIO direction and electrical release are unverified. "
+            "Keep P8 and P9 disconnected.")
     if gpio_compatibility and result["unavailable"]:
         result["differences"].append("Insufficient metadata to confirm GPIO compatibility")
     return result

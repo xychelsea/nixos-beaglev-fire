@@ -23,6 +23,15 @@ marker = Path("armed")
 loop = ["--loopback", "--confirm-wiring"]
 
 
+# Exercise both the shipped command and its direct worker before any discovery.
+for binary in ("./guarded", sys.argv[2]):
+    for mode in (["--inputs"], loop):
+        blocked = subprocess.run([binary, *mode, "--json"], capture_output=True, text=True, timeout=5)
+        assert blocked.returncode == 1 and "suspended" in blocked.stderr, blocked
+        assert json.loads(blocked.stdout) == {"passed": False, "error": "direction-unverified"}
+assert subprocess.run(["./guarded", "--cleanup"], capture_output=True).returncode == 1
+
+
 def run(case, mode=loop, status=0):
     result = subprocess.run(["./worker", *mode], env=dict(os.environ, SCENARIO=case),
                             text=True, capture_output=True, timeout=5)

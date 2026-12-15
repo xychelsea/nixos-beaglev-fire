@@ -207,6 +207,16 @@ int main(int argc, char **argv)
     bool json = argc == end + 1 && !strcmp(argv[end], "--json");
     if (!(inspect || inputs || cleanup || loopback) || (!json && argc != end))
         return 2;
+#ifndef GPIO_TEST_FAKE
+    // Line metadata cannot establish that the FPGA will release an output.
+    // Only the host simulation may request lines, including for cleanup.
+    if (!inspect) {
+        fprintf(stderr, "Electrical tests suspended: GPIO direction control is unverified.\n");
+        if (json)
+            puts("{\"passed\":false,\"error\":\"direction-unverified\"}");
+        return 1;
+    }
+#endif
     if (cleanup && access(MARKER, F_OK) != 0)
         return errno == ENOENT ? 0 : 1;
 
