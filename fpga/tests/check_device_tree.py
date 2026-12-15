@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-base, overlays, baseline, linux, script, bootspec, harness, fit_tools = map(Path, sys.argv[1:])
+base, overlays, baseline, linux, script, bootspec, harness, fit_tools, candidate = map(Path, sys.argv[1:])
 sys.path.insert(0, str(fit_tools))
 from manifest import properties as read_properties
 
@@ -117,11 +117,34 @@ def check_trial(tree):
     assert actual == expected, "unexpected device-tree changes"
 
 
+def check_candidate(order, stock):
+    tree = Path("lab.dtb")
+    files = [lab_overlay if item.name == "cape-gpios.dtbo" else item for item in order]
+    subprocess.run(["fdtoverlay", "-i", base, "-o", tree, *files], check=True)
+    expected = {k: v for k, v in contents(stock).items() if k[0] != "/soc/gpio@20122000/vio_enable"}
+    identity = json.loads((candidate / "experiment.json").read_text())["project"]
+    expected["/chosen/overlays", "DEFAULT-CAPE-GATEWARE"] = identity.encode() + b"\0"
+    for address, ranges in [("41100000", [1, 15]), ("41200000", [0, 1, 2, 19])]:
+        path = bus + "/gpio@" + address
+        expected[path, "compatible"] = b"beagle,bvf-coregpio-lab-v1\0"
+        expected[path, "gpio-reserved-ranges"] = b"".join(n.to_bytes(4, "big") for n in ranges)
+    assert contents(tree) == expected, "unexpected lab device-tree changes"
+    # The stock compatibility hook must reject the lab identity before any edit.
+    before = tree.read_bytes()
+    run_script(tree, "metadata")
+    assert tree.read_bytes() == before
+    print("PASS lab overlay isolated from the stock GPIO fixup")
+
+
+lab_overlay = Path("lab.dtbo")
+lab_source = candidate / "script_support/components/CAPE/DEFAULT/device-tree-overlay/cape-gpios.dtso"
+subprocess.run(["dtc", "-@", "-I", "dts", "-O", "dtb", "-o", lab_overlay, lab_source], check=True)
 images = [overlays / "cape-gpios.dtbo", overlays / "pcie.dtbo"]
 for order in (images, images[::-1]):
     merged = Path("combined.dtb")
     subprocess.run(["fdtoverlay", "-i", base, "-o", merged, *order], check=True)
     check_overlays(merged)
+    check_candidate(order, merged)
     check_trial(merged)
     print("PASS guarded GPIO correction and mismatch rejection")
     print("PASS", *(p.name for p in order), "reproduced the cape binding and VIO_ENABLE issues")

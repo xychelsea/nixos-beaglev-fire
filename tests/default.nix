@@ -105,7 +105,8 @@ heavy = {
       ${tree.package}/${tree.name} ${boardPkgs.fpga-vendor-overlays} \
       ${boardPkgs.fpga-hardware-baseline} ${boardPkgs.source} \
       ${trial.fitImage}/nixos_boot.cmd ${trial.toplevel}/boot.json \
-      ${./boot-script-harness.sh} ${../packages/fit-image} | tee "$out"
+      ${./boot-script-harness.sh} ${../packages/fit-image} \
+      ${boardPkgs.fpga-gpio-candidate-source} | tee "$out"
   '';
   kernel-features = pkgs.runCommand "beaglev-fire-kernel-features" {
     nativeBuildInputs = [ pkgs.python3 ];
@@ -113,6 +114,23 @@ heavy = {
     python3 ${./kernel-config.py} ${kernel.configfile} ${requirements}
     touch "$out"
   '';
+  fpga-gpio-lab-kernel = let
+    lab = bsp.legacyPackages.x86_64-linux.coregpioLabKernel;
+  in assert lab.modDirVersion == release + "-gpio-lab";
+    pkgs.runCommand "beaglev-fire-coregpio-kernel-check" {
+      nativeBuildInputs = [ pkgs.python3 ];
+    } ''
+      python3 ${./kernel-config.py} ${lab.configfile} ${requirements}
+      grep -qx CONFIG_GPIO_POLARFIRE_SOC=y ${lab.configfile}
+      grep -q ' bvf_gpio_get$' ${lab}/System.map
+      grep -q ' mpfs_gpio_direction_input$' ${lab}/System.map
+      if grep -q ' bvf_gpio_' ${kernel}/System.map; then
+        echo 'Experimental callbacks present in the reference kernel' >&2
+        exit 1
+      fi
+      cmp ${kernel}/dtbs/microchip/mpfs-beaglev-fire.dtb ${lab}/dtbs/microchip/mpfs-beaglev-fire.dtb
+      touch "$out"
+    '';
   # Parse the built RISC-V kernel's BTF, not just the requested config symbols.
   kernel-btf = pkgs.runCommand "beaglev-fire-kernel-btf-check" {
     nativeBuildInputs = [ pkgs.pahole ];

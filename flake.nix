@@ -42,6 +42,11 @@
 
       patchedSource = crossPkgs.beaglevFire.source;
       kernel = crossPkgs.beaglevFire.kernel;
+      coregpio = import ./fpga/coregpio {
+        inherit pkgs;
+        vendor = fpga.vendor;
+        linux = patchedSource;
+      };
 
       bootTest = crossPkgs.beaglevFire.bootTest;
 
@@ -102,6 +107,7 @@
         fpga-gpio-test = (import ./fpga { pkgs = crossPkgs; }).gpioTest;
         fpga-register-demo = fpga.demo;
         fpga-gateware-source = fpga.vendor.source;
+        fpga-gpio-candidate-source = coregpio.candidate;
         fpga-vendor-overlays = fpga.vendor.overlays;
         fpga-hardware-baseline = fpga.vendor.baseline;
         boot-firmware = import ./packages/boot-firmware { inherit pkgs crossPkgs beagle-src; };
@@ -126,6 +132,13 @@
       };
 
       legacyPackages.${system} = {
+        # Build-only experiment. No reference system, FIT or cache root selects it.
+        coregpioLabKernel = import ./packages/kernel {
+          pkgs = crossPkgs;
+          src = patchedSource;
+          coregpioLab = true;
+        };
+
         # Kernel and full-system checks, kept out of `nix flake check`. Build all
         # of them with .#legacyPackages.x86_64-linux.heavyChecks, or one by name.
         heavyChecks =
@@ -161,7 +174,7 @@
         program = "${installer}/bin/beaglev-fire-installer";
       };
 
-      checks.${system} = tests.fast // fpga.checks;
+      checks.${system} = tests.fast // fpga.checks // coregpio.checks;
 
       devShells.${system} = {
         fpga = fpga.shell;

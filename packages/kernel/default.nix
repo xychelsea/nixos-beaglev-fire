@@ -1,13 +1,15 @@
 {
   pkgs,
   src,
+  coregpioLab ? false,
 }:
 
 let
   lib = pkgs.lib;
 
+  suffix = lib.optionalString coregpioLab "-gpio-lab";
   kernelRelease =
-    "6.12.48-linux4microchip+fpga-2025.10-nixos";
+    "6.12.48-linux4microchip+fpga-2025.10-nixos${suffix}";
 
 in
 pkgs.buildLinux {
@@ -35,7 +37,7 @@ pkgs.buildLinux {
   structuredExtraConfig = with lib.kernel; {
 
     # Kernel release
-    LOCALVERSION = lib.mkForce (freeform "-nixos");
+    LOCALVERSION = lib.mkForce (freeform "-nixos${suffix}");
     LOCALVERSION_AUTO = lib.mkForce no;
 
     # Namespace support
@@ -148,7 +150,10 @@ pkgs.buildLinux {
       name = "libbpf-c23";
       patch = ./patches/libbpf-c23.patch;
     }
-  ];
+  ] ++ lib.optional coregpioLab {
+    name = "coregpio-lab";
+    patch = ./patches/coregpio-lab.patch;
+  };
 
   ignoreConfigErrors = false;
 }
